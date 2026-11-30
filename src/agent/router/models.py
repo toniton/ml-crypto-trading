@@ -3,7 +3,9 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+NULL_STRING_SENTINELS: frozenset[str] = frozenset({"", "null", "none", "nil", "n/a", "undefined"})
 
 
 class AgentIntent(str, Enum):
@@ -56,6 +58,22 @@ class AgentReferences(BaseModel):
         description="Experiment candidate identifier (e.g. cand_...) referenced in the request.",
     )
 
+    @field_validator(
+        "asset",
+        "commit_hash",
+        "proposal_id",
+        "approval_id",
+        "timeline_event_id",
+        "experiment_id",
+        "candidate_id",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_null_sentinel(cls, value: Optional[str]) -> Optional[str]:
+        if isinstance(value, str) and value.strip().lower() in NULL_STRING_SENTINELS:
+            return None
+        return value
+
     @property
     def has_decision_reference(self) -> bool:
         return bool(self.commit_hash or self.proposal_id or self.approval_id or self.timeline_event_id)
@@ -82,6 +100,13 @@ class AgentGoal(BaseModel):
         default_factory=list,
         description="Unclear aspects that would change how the agent should act if resolved.",
     )
+
+    @field_validator("target_asset", mode="before")
+    @classmethod
+    def _coerce_null_target_asset(cls, value: Optional[str]) -> Optional[str]:
+        if isinstance(value, str) and value.strip().lower() in NULL_STRING_SENTINELS:
+            return None
+        return value
 
 
 class AgentRoute(BaseModel):
