@@ -12,6 +12,7 @@ from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.trading.consensus.consensus_decision import ConsensusDecision
 from src.trading.consensus.consensus_factor import ConsensusFactor
 from src.trading.events.domain_events import ConsensusEvaluatedEvent
+from src.trading.regimes.market_regime import MarketRegime
 from src.trading.strategies.strategy_weight_resolver import StrategyWeightResolver
 
 
@@ -75,12 +76,24 @@ class ConsensusManager(ApplicationLoggingMixin):
                and (strategy.ticker_symbols is None or ticker_symbol in strategy.ticker_symbols)
         ]
 
+    @staticmethod
+    def _resolve_active_regime(
+            regime: Optional[MarketRegime | str],
+            trading_context: Optional[TradingContext],
+    ) -> Optional[MarketRegime | str]:
+        if regime is not None:
+            return regime
+        if trading_context is not None:
+            return trading_context.regime
+        return None
+
     def evaluate(
             self,
             trade_action: TradeAction, ticker_symbol: str,
             trading_context: TradingContext,
             market_data: MarketData,
-            candles: list[Candle]
+            candles: list[Candle],
+            regime: Optional[MarketRegime | str] = None,
     ) -> ConsensusDecision:
         if trade_action not in self.strategies:
             self.app_logger.info(
@@ -114,18 +127,28 @@ class ConsensusManager(ApplicationLoggingMixin):
             if market_data is not None and market_data.timestamp is not None
             else time.time()
         )
-
-        votes, weights = self._collect_strategy_votes(
-            strategies, trade_action, ticker_symbol, trading_context, market_data, candles, timestamp
+        votes, weights, strategy_rejections = self._collect_strategy_votes(
+            strategies,
+            trade_action,
+            ticker_symbol,
+            trading_context,
+            market_data,
+            candles,
+            timestamp,
+            self._resolve_active_regime(regime, trading_context),
         )
 
         decision = ConsensusDecision(
-            trade_action=trade_action, ticker_symbol=ticker_symbol,
-            votes=votes, weights=weights, factor=factor
+            trade_action=trade_action,
+            ticker_symbol=ticker_symbol,
+            votes=votes,
+            weights=weights,
+            factor=factor,
+            strategy_rejections=strategy_rejections,
         )
-        votes_str = ", ".join(f"{name}={vote}" for name, vote in votes.items())
         self.app_logger.info(
-            f"Consensus [{ticker_symbol} {trade_action.value}]: {votes_str} "
+            f"Consensus [{ticker_symbol} {trade_action.value}]: "
+            f"{', '.join(f'{name}={vote}' for name, vote in votes.items())} "
             f"-> Quorum={decision.quorum} ({decision.true_count}/{decision.total})"
         )
         self._publish_evaluated_event(
@@ -148,21 +171,51 @@ class ConsensusManager(ApplicationLoggingMixin):
             market_data: MarketData,
             candles: list[Candle],
             timestamp: float,
-    ) -> tuple[dict[str, bool], dict[str, float]]:
+            active_regime: Optional[MarketRegime | str] = None,
+    ) -> tuple[dict[str, bool], dict[str, float], dict[str, str]]:
         votes: dict[str, bool] = {}
         weights: dict[str, float] = {}
+        strategy_rejections: dict[str, str] = {}
         for strategy in strategies:
             if not strategy.enabled:
                 continue
-            effective_weight = StrategyWeightResolver.resolve_effective_weight(strategy, timestamp)
+            effective_weight = StrategyWeightResolver.resolve_effective_weight(
+                strategy, timestamp, regime=active_regime
+            )
             weights[strategy.name] = effective_weight
             if effective_weight > 0:
-                vote = strategy.get_quorum(trade_action, ticker_symbol, trading_context, market_data, candles)
-                votes[strategy.name] = bool(vote)
+                votes[strategy.name] = bool(
+                    strategy.get_quorum(trade_action, ticker_symbol, trading_context, market_data, candles)
+                )
             else:
                 votes[strategy.name] = False
+                rejection = self._describe_zero_weight(strategy, timestamp, active_regime)
+                if rejection is not None:
+                    strategy_rejections[strategy.name] = rejection
             self.app_logger.debug(f"Strategy: {strategy.name} Weight: {effective_weight} Vote: {votes[strategy.name]}")
-        return votes, weights
+        return votes, weights, strategy_rejections
+
+    @staticmethod
+    def _describe_zero_weight(
+            strategy: TradingStrategy,
+            timestamp: float,
+            active_regime: Optional[MarketRegime | str],
+    ) -> Optional[str]:
+        if strategy.weight <= 0.0:
+            return None
+        if not StrategyWeightResolver.is_regime_allowed(strategy, active_regime):
+            current = (
+                active_regime.value
+                if isinstance(active_regime, MarketRegime)
+                else str(active_regime or MarketRegime.UNKNOWN.value)
+            )
+            allowed = sorted(r.value for r in (strategy.allowed_regimes or ()))
+            return f"REGIME_NOT_ALLOWED (current={current}, allowed={allowed})"
+        if strategy.schedule is not None and not StrategyWeightResolver.is_schedule_active(
+            strategy.schedule, timestamp
+        ):
+            return "OUTSIDE_SCHEDULE"
+        return None
 
     def _publish_evaluated_event(
             self,
@@ -211,8 +264,9 @@ class ConsensusManager(ApplicationLoggingMixin):
             trade_action: TradeAction, ticker_symbol: str,
             trading_context: TradingContext,
             market_data: MarketData,
-            candles: list[Candle]
+            candles: list[Candle],
+            regime: Optional[MarketRegime | str] = None,
     ) -> bool:
         return self.evaluate(
-            trade_action, ticker_symbol, trading_context, market_data, candles
+            trade_action, ticker_symbol, trading_context, market_data, candles, regime=regime
         ).quorum
