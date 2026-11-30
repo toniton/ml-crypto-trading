@@ -6,27 +6,17 @@ from typing import Any, List, Optional, Tuple
 
 from pydantic import ValidationError
 
-from src.agent.configuration.models import (
-    ApprovalBlock,
-    ConfigChange,
-    ConfigurationDiffBlock,
-    ConfigurationPresentation,
-    ConfigurationProposal,
-    ConfigurationViewBlock,
-    FieldRow,
-    MarkdownBlock,
-    SectionCard,
-    SignalWindow,
-    StatCard,
-    StrategyCard,
-    UIBlock,
-    ValidationResult,
-)
-from src.agent.configuration.schema import (
-    ConfigField,
-    ConfigurationSchema,
-    TRADING_CONFIG_ADAPTER,
-)
+from src.agent.configuration.models import (ApprovalBlock, ConfigChange,
+                                            ConfigurationDiffBlock,
+                                            ConfigurationPresentation,
+                                            ConfigurationProposal,
+                                            ConfigurationViewBlock, FieldRow,
+                                            MarkdownBlock, SectionCard,
+                                            SignalWindow, StatCard,
+                                            StrategyCard, UIBlock,
+                                            ValidationResult)
+from src.agent.configuration.schema import (TRADING_CONFIG_ADAPTER,
+                                            ConfigField, ConfigurationSchema)
 from src.configuration.trading_config import TradingConfig
 from src.logging.agent_logging_mixin import AgentLoggingMixin
 from src.vcs.application.service import VCSService
@@ -130,9 +120,12 @@ class ConfigurationService(AgentLoggingMixin):
                      "assets.{asset}"),
         "market_feed": ("Market feed", "How often candles stream in and how frequently the strategy loop ticks.",
                         "assets.{asset}"),
-        "consensus": ("Consensus thresholds",
-                      "Weighted vote total required before the bot fires a signal. Strategies vote; consensus decides.",
-                      "assets.{asset}.consensus"),
+        "consensus": (
+            "Consensus thresholds",
+            "Weighted odds ratio required for quorum: vote share >= factor / (1 + factor) "
+            "(e.g. 1.0 = 50%). Strategies vote; consensus decides.",
+            "assets.{asset}.consensus",
+        ),
         "drawdown_guard": ("Drawdown guard",
                            "Circuit breaker. Halts trading when losses breach the tolerated drawdown window.",
                            "assets.{asset}.guard_config"),
@@ -280,6 +273,55 @@ class ConfigurationService(AgentLoggingMixin):
     def current_value(self, path: str) -> Any:
         return ConfigurationSchema.get_value(self.load_raw_config(), path)
 
+    @staticmethod
+    def _values_equivalent(current_value: Any, proposed_old_value: Any) -> bool:
+        if isinstance(current_value, bool):
+            if isinstance(proposed_old_value, bool):
+                return current_value is proposed_old_value
+            if isinstance(proposed_old_value, str):
+                normalized_bool = proposed_old_value.strip().lower()
+                return (normalized_bool == "true" and current_value is True) or (
+                    normalized_bool == "false" and current_value is False
+                )
+            return False
+
+        if isinstance(proposed_old_value, bool):
+            return False
+
+        if current_value == proposed_old_value:
+            return True
+
+        equivalent = False
+        if isinstance(proposed_old_value, str):
+            normalized = proposed_old_value.strip()
+            if current_value is None:
+                equivalent = normalized.lower() in {"null", "none", ""}
+            elif isinstance(current_value, (int, float)):
+                try:
+                    equivalent = float(normalized) == float(current_value)
+                except ValueError:
+                    equivalent = False
+        return equivalent
+
+    def _reconcile_old_value(
+            self,
+            current_value: Any,
+            change: ConfigChange,
+            warnings: List[str],
+            *,
+            message_template: str,
+    ) -> None:
+        if self._values_equivalent(current_value, change.old_value):
+            change.old_value = current_value
+            return
+        warnings.append(
+            message_template.format(
+                path=change.path,
+                current=current_value,
+                proposed=change.old_value,
+            )
+        )
+
     def _apply_changes_to_patch(
             self,
             raw_config: dict,
@@ -301,13 +343,19 @@ class ConfigurationService(AgentLoggingMixin):
                 continue
 
             current_value = ConfigurationSchema.get_value(raw_config, change.path)
-            if current_value != change.old_value:
-                warnings.append(
-                    f"Field '{change.path}' current value ({current_value!r}) differs from the "
-                    f"proposed old_value ({change.old_value!r}); the patch has been rebased."
-                )
+            self._reconcile_old_value(
+                current_value,
+                change,
+                warnings,
+                message_template=(
+                    "Field '{path}' current value ({current!r}) differs from the "
+                    "proposed old_value ({proposed!r}); the patch has been rebased."
+                ),
+            )
 
-            if not ConfigurationSchema.set_value(patched_config, change.path, change.new_value):
+            if not ConfigurationSchema.set_value(
+                patched_config, change.path, change.new_value, allow_create=True
+            ):
                 errors.append(f"Failed to set value for '{change.path}'")
                 continue
 
@@ -388,6 +436,115 @@ class ConfigurationService(AgentLoggingMixin):
             if normalized_value is not None:
                 change.new_value = normalized_value
 
+    @staticmethod
+    def _passing_subset_mask(weights: list[float], factor: float) -> int:
+        total_weight = sum(weights)
+        if total_weight <= 0:
+            return 0
+        mask = 0
+        count = len(weights)
+        for subset in range(1, 1 << count):
+            true_weight = sum(weights[index] for index in range(count) if subset & (1 << index))
+            false_weight = total_weight - true_weight
+            if true_weight > 0 and (true_weight - factor * false_weight) >= -1e-12:
+                mask |= 1 << subset
+        return mask
+
+    def _check_consensus_noop_warning(
+            self,
+            raw_config: dict,
+            patched_config: dict,
+            change: ConfigChange,
+            warnings: List[str],
+    ) -> None:
+        parts = change.path.split(".")
+        if len(parts) != 4 or parts[0] != "assets" or parts[2] != "consensus" or parts[3] not in {"buy", "sell"}:
+            return
+        old_factor = ConfigurationSchema.get_value(raw_config, change.path)
+        new_factor = ConfigurationSchema.get_value(patched_config, change.path)
+        if not isinstance(old_factor, (int, float)) or not isinstance(new_factor, (int, float)):
+            return
+        if isinstance(old_factor, bool) or isinstance(new_factor, bool) or float(old_factor) == float(new_factor):
+            return
+
+        asset_entry = ConfigurationSchema.find_asset_entry(patched_config, parts[1])
+        if asset_entry is None:
+            return
+        action = "BUY" if parts[3] == "buy" else "SELL"
+        weights = [
+            float(strategy.get("weight", 1.0))
+            for strategy in asset_entry.get("strategies", []) or []
+            if isinstance(strategy, dict)
+            and strategy.get("enabled", True) is not False
+            and str(strategy.get("action", "")).upper() == action
+        ]
+        if not weights or len(weights) > 12:
+            return
+
+        old_f = float(old_factor)
+        new_f = float(new_factor)
+        if self._passing_subset_mask(weights, old_f) == self._passing_subset_mask(weights, new_f):
+            old_pct = 100.0 * old_f / (1.0 + old_f)
+            new_pct = 100.0 * new_f / (1.0 + new_f)
+            warnings.append(
+                f"Field '{change.path}' change ({old_f} -> {new_f}, quorum {old_pct:.1f}% -> {new_pct:.1f}%) "
+                f"is a no-op with the {len(weights)} enabled {action} strategy/strategies "
+                f"(weights={weights}); the exact same strategy combinations reach quorum."
+            )
+
+    @staticmethod
+    def _check_strategy_expression_warnings(
+            patched_config: dict,
+            change: ConfigChange,
+            warnings: List[str],
+    ) -> None:
+        parts = change.path.split(".")
+        if len(parts) != 5 or parts[0] != "assets" or parts[2] != "strategies" or parts[4] != "expression":
+            return
+        if not isinstance(change.new_value, str) or not change.new_value.strip():
+            return
+        asset_entry = ConfigurationSchema.find_asset_entry(patched_config, parts[1])
+        if asset_entry is None:
+            return
+        strategy = ConfigurationSchema.find_asset_strategy_entry(asset_entry, parts[3])
+        if strategy is None or str(strategy.get("action", "")).upper() != "SELL":
+            return
+
+        expr_lower = " ".join(change.new_value.lower().split())
+        if "position_qty" not in expr_lower:
+            warnings.append(
+                f"Field '{change.path}' defines a SELL expression without a 'position_qty' guard; "
+                f"it will vote SELL even when no position is held."
+            )
+
+        if " or " in expr_lower and ("close >= sma(" in expr_lower or "close > sma(" in expr_lower):
+            overlapping_buys = [
+                str(entry.get("name", ""))
+                for entry in asset_entry.get("strategies", []) or []
+                if isinstance(entry, dict)
+                and entry.get("enabled", True) is not False
+                and str(entry.get("action", "")).upper() == "BUY"
+                and isinstance(entry.get("expression"), str)
+                and ("close > sma(" in " ".join(entry["expression"].lower().split())
+                     or "close >= sma(" in " ".join(entry["expression"].lower().split()))
+            ]
+            if overlapping_buys:
+                warnings.append(
+                    f"Field '{change.path}' uses an 'or' bullish SMA trigger that overlaps enabled "
+                    f"BUY strategy/strategies ({', '.join(overlapping_buys)}), which can cause immediate whipsaw exits."
+                )
+
+    def _collect_semantic_warnings(
+            self,
+            raw_config: dict,
+            patched_config: dict,
+            applied_changes: List[ConfigChange],
+            warnings: List[str],
+    ) -> None:
+        for change in applied_changes:
+            self._check_consensus_noop_warning(raw_config, patched_config, change, warnings)
+            self._check_strategy_expression_warnings(patched_config, change, warnings)
+
     def validate_proposal(self, proposal: ConfigurationProposal) -> ValidationResult:
         if not proposal.changes:
             return ValidationResult.failed(["Proposal contains no changes."])
@@ -413,6 +570,8 @@ class ConfigurationService(AgentLoggingMixin):
                     "Proposed values could not be type-normalized because the configuration has "
                     "pre-existing validation errors; they will be written exactly as proposed."
                 )
+            if not errors:
+                self._collect_semantic_warnings(raw_config, patched_config, applied_changes, warnings)
 
         return ValidationResult(valid=not errors, errors=errors, warnings=warnings)
 
@@ -439,11 +598,16 @@ class ConfigurationService(AgentLoggingMixin):
         warnings: List[str] = []
 
         for change in proposal.changes:
-            if ConfigurationSchema.get_value(raw_config, change.path) != change.old_value:
-                warnings.append(
-                    f"Field '{change.path}' was rebased from {change.old_value!r} to its current value."
-                )
-            ConfigurationSchema.set_value(patched_config, change.path, change.new_value)
+            current_value = ConfigurationSchema.get_value(raw_config, change.path)
+            self._reconcile_old_value(
+                current_value,
+                change,
+                warnings,
+                message_template="Field '{path}' was rebased from {proposed!r} to its current value.",
+            )
+            ConfigurationSchema.set_value(
+                patched_config, change.path, change.new_value, allow_create=True
+            )
 
         try:
             validated_config = TRADING_CONFIG_ADAPTER.validate_python(patched_config)
@@ -456,7 +620,9 @@ class ConfigurationService(AgentLoggingMixin):
 
         self._normalize_change_values(validated_config, proposal.changes)
         for change in proposal.changes:
-            ConfigurationSchema.set_value(patched_config, change.path, change.new_value)
+            ConfigurationSchema.set_value(
+                patched_config, change.path, change.new_value, allow_create=True
+            )
 
         return patched_config, warnings
 
