@@ -210,7 +210,11 @@ class TestBacktestRegimePerformanceProvider:
             btc_result if sid == "bt_btc_latest" else None
         )
 
-        provider = BacktestRegimePerformanceProvider(repository=repo)
+        db_manager = MagicMock()
+        uow = db_manager.get_unit_of_work.return_value.__enter__.return_value
+        uow.get_repository.return_value = repo
+
+        provider = BacktestRegimePerformanceProvider(db_manager=db_manager)
         summary = provider.build_summary(target_asset="BTC_USD")
 
         assert "BACKTEST STRATEGY PERFORMANCE BY REGIME" in summary

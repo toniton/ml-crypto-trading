@@ -21,22 +21,11 @@ class BacktestRegimePerformanceProvider(AgentLoggingMixin):
 
     DEFAULT_SESSION_SCAN_LIMIT = 50
 
-    def __init__(
-        self,
-        db_manager: Optional[DatabaseManager] = None,
-        repository: Optional[BacktestRepository] = None,
-    ) -> None:
+    def __init__(self, db_manager: DatabaseManager) -> None:
         self._db_manager = db_manager
-        self._repository = repository
 
     def build_summary(self, target_asset: Optional[str] = None) -> str:
         """Return a prompt-ready summary of backtest strategy performance by market regime."""
-        if self._repository is not None:
-            return self._build_from_repository(self._repository, target_asset)
-
-        if self._db_manager is None:
-            return ""
-
         try:
             with self._db_manager.get_unit_of_work() as uow:
                 repo = uow.get_repository(PostgresBacktestRepository)
