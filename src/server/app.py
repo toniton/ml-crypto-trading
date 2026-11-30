@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import AsyncGenerator, List, Literal, Optional
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, status
@@ -11,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.interfaces.backtest_run_spec import BacktestRunSpec
+from api.interfaces.market_data import MarketData
 from src.configuration.trading_config import TradingConfig
 from src.vcs.domain.diff import ConfigurationProposal
 from src.agent import AgentGateway, ProposalDecision
@@ -519,6 +521,22 @@ class ChatApp:
         app.state.evidence_proposal_service = evidence_proposal_service
         app.include_router(create_evidence_proposal_router())
 
+        def _simulation_market_data_provider(
+                _exchange: str,
+                ticker_symbol: str,
+        ) -> Optional[MarketData]:
+            snapshot = trading_proxy.get_asset_snapshot(ticker_symbol)
+            if snapshot is not None and snapshot.last_price is not None and snapshot.last_price > 0:
+                price = Decimal(str(snapshot.last_price))
+                return MarketData(
+                    volume=Decimal("0"),
+                    high_price=price,
+                    low_price=price,
+                    close_price=price,
+                    timestamp=time.time(),
+                )
+            return None
+
         promotion_policy = PromotionPolicy()
         simulation_report_service = SimulationReportService(
             db_manager=db_manager,
@@ -529,6 +547,7 @@ class ChatApp:
             report_service=simulation_report_service,
             vcs_service=vcs,
             policy=promotion_policy,
+            market_data_provider=_simulation_market_data_provider,
         )
         main_promotion_service = MainPromotionService(
             db_manager=db_manager,
