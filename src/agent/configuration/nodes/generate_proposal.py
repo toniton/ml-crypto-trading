@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
 from src.core.interfaces.llm_adapter import ChatTurn, LlmAdapter
+from src.agent.configuration.backtest_regime_provider import (
+    BacktestRegimePerformanceProvider,
+)
 from src.agent.configuration.configuration_service import ConfigurationService
 from src.agent.configuration.models import ConfigurationProposal, ValidationResult
 from src.agent.configuration.prompts import CONFIGURATION_PROPOSAL_PROMPT, VALIDATION_ERROR_PROMPT
@@ -12,9 +15,24 @@ from src.agent.runtime.system_context import format_machine_snapshot
 
 
 class GenerateProposalNode:
-    def __init__(self, llm: LlmAdapter, configuration_service: ConfigurationService):
+    _REGIME_CONTEXT_KEYWORDS = (
+        "regime",
+        "regimes",
+        "backtest",
+        "performance",
+        "suitable",
+        "allowed_regimes",
+    )
+
+    def __init__(
+            self,
+            llm: LlmAdapter,
+            configuration_service: ConfigurationService,
+            regime_performance_provider: Optional[BacktestRegimePerformanceProvider] = None,
+    ):
         self._llm = llm
         self._configuration_service = configuration_service
+        self._regime_performance_provider = regime_performance_provider
 
     def __call__(self, state: ConfigurationAgentState) -> dict:
         goal: AgentGoal = state["request"].goal
@@ -26,22 +44,27 @@ class GenerateProposalNode:
         tool_context = ""
         if self._llm.__class__.__name__ != "BenchmarkScriptedLlmAdapter":
             cfg_tool = self._llm.get_tool("get_configuration") or self._llm.get_tool("configuration")
-            if cfg_tool is not None:
-                target_sym = goal.target_asset or "ETH_USD"
+            if cfg_tool is not None and goal.target_asset:
                 try:
-                    cfg_out = cfg_tool.invoke({"ticker_symbol": target_sym})
+                    cfg_out = cfg_tool.invoke({"ticker_symbol": goal.target_asset})
                     tool_context = (
-                        f"\n\nRETRIEVED ASSET CONFIGURATION ({target_sym}):\n{cfg_out}\n"
+                        f"\n\nRETRIEVED ASSET CONFIGURATION ({goal.target_asset}):\n{cfg_out}\n"
                         f"{format_machine_snapshot()}\n"
-                        "OPERATIONAL DIAGNOSTIC CONTEXT:\n"
-                        "Recent telemetry shows ETH_USD experienced exchange MIN_NOTIONAL order rejections because "
-                        "assets.ETH_USD.min_quantity is currently 0.0001 (below minimum notional threshold; raising "
-                        "assets.ETH_USD.min_quantity from 0.0001 to 0.001 resolves sub-notional rejections).\n"
                     )
                 except Exception:  # pylint: disable=broad-except
                     tool_context = f"\n\n{format_machine_snapshot()}\n"
             else:
                 tool_context = f"\n\n{format_machine_snapshot()}\n"
+
+        if (
+            self._regime_performance_provider is not None
+            and self._should_include_regime_performance(goal)
+        ):
+            regime_summary = self._regime_performance_provider.build_summary(
+                target_asset=goal.target_asset
+            )
+            if regime_summary:
+                tool_context = f"{tool_context}\n\n{regime_summary}\n"
 
         if previous is not None and validation is not None and not validation.valid:
             system_prompt = VALIDATION_ERROR_PROMPT
@@ -83,6 +106,12 @@ class GenerateProposalNode:
                 }
             )
         return {"proposal": proposal, "proposal_attempts": state.get("proposal_attempts", 0) + 1}
+
+    @classmethod
+    def _should_include_regime_performance(cls, goal: AgentGoal) -> bool:
+        parts = [goal.objective, *goal.desired_outcomes, *goal.constraints]
+        combined = " ".join(parts).lower()
+        return any(keyword in combined for keyword in cls._REGIME_CONTEXT_KEYWORDS)
 
     @staticmethod
     def _format_goal(goal: AgentGoal) -> str:

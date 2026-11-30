@@ -263,7 +263,11 @@ class AgentGateway:
             AgentDefinition(
                 name="configuration",
                 description="Creates and validates trading configuration changes",
-                graph=ConfigurationGraph(llm, configuration_service).build(),
+                graph=ConfigurationGraph(
+                    llm,
+                    configuration_service,
+                    db_manager=vcs.db_manager,
+                ).build(),
                 presentation_node="present_proposal",
                 capabilities=frozenset({"trading_config.read", "asset_config.read", "config.propose"}),
             ),
