@@ -8,7 +8,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from api.interfaces.market_data import MarketData
 from api.interfaces.promotion import CreateSimulatedRunRequest, SimulatedRunMarketDataSpec
+from src.core.interfaces.trading_engine_proxy import AssetRuntimeSnapshot
 from src.database.dao.experiment_dao import ExperimentDao
 from src.database.dao.promotion_audit_event_dao import PromotionAuditEventDao
 from src.database.dao.simulated_run_dao import SimulatedRunDao
@@ -17,9 +19,11 @@ from src.database.repositories.providers.postgres_experiment_repository import (
     PostgresExperimentRepository,
 )
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
+from src.recorder.market_data_store import MarketDataStore
 from src.server.services.promotion_policy import PromotionPolicy
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
+from src.simulation.live_market_data_provider import LiveSimulationMarketDataProvider
 
 
 class DummyDbManager:
@@ -258,4 +262,132 @@ class TestSimulationOrchestrator:
         assert report is not None
         assert report["summary_metrics"]["executed_trades"] == 0
         assert report["decision"] == "INCONCLUSIVE"
+
+
+class TestLiveSimulationMarketDataProvider:
+    def test_prefers_latest_recorded_observation_with_real_ohlcv_and_timestamp(self) -> None:
+        store = MarketDataStore(max_age=None)
+        older = MarketData(
+            volume=Decimal("10"),
+            high_price=Decimal("49500"),
+            low_price=Decimal("49000"),
+            close_price=Decimal("49200"),
+            timestamp=1_700_000_000,
+        )
+        newer = MarketData(
+            volume=Decimal("42.5"),
+            high_price=Decimal("51000"),
+            low_price=Decimal("50100"),
+            close_price=Decimal("50500"),
+            timestamp=1_700_000_060,
+        )
+        store.record("BTC_USD", older)
+        store.record("BTC_USD", newer)
+
+        proxy = MagicMock()
+        proxy.get_market_data_store.return_value = store
+
+        provider = LiveSimulationMarketDataProvider(proxy)
+        result = provider("CRYPTO_DOT_COM", "BTC_USD")
+
+        assert result == newer
+        proxy.get_asset_snapshot.assert_not_called()
+
+    def test_falls_back_to_snapshot_latest_price_when_store_is_empty(self) -> None:
+        proxy = MagicMock()
+        proxy.get_market_data_store.return_value = MarketDataStore(max_age=None)
+        proxy.get_asset_snapshot.return_value = AssetRuntimeSnapshot(
+            ticker_symbol="BTC_USD",
+            latest_price=51234.5,
+        )
+
+        provider = LiveSimulationMarketDataProvider(proxy)
+        result = provider("CRYPTO_DOT_COM", "BTC_USD")
+
+        assert result is not None
+        assert result.close_price == Decimal("51234.5")
+        assert result.high_price == Decimal("51234.5")
+        assert result.low_price == Decimal("51234.5")
+
+    def test_returns_none_when_no_positive_price_available(self) -> None:
+        proxy = MagicMock()
+        proxy.get_market_data_store.return_value = None
+        proxy.get_asset_snapshot.return_value = AssetRuntimeSnapshot(
+            ticker_symbol="BTC_USD",
+            latest_price=None,
+        )
+
+        provider = LiveSimulationMarketDataProvider(proxy)
+        assert provider("CRYPTO_DOT_COM", "BTC_USD") is None
+
+
+class TestSimulationExchangeAndTickResolution:  # pylint: disable=protected-access
+    def test_resolve_exchange_prefers_explicit_market_data_spec(self) -> None:
+        spec = SimulatedRunMarketDataSpec(ticker_symbol="BTC_USD", exchange="CRYPTO_DOT_COM")
+        resolved = SimulationOrchestrator._resolve_exchange(
+            mkt_spec=spec,
+            candidate_source={"exchange": "BINANCE"},
+            base_config={},
+            target_ticker="BTC_USD",
+        )
+        assert resolved == "CRYPTO_DOT_COM"
+
+    def test_resolve_exchange_falls_back_to_matching_asset_config(self) -> None:
+        spec = SimulatedRunMarketDataSpec(ticker_symbol="BTC_USD", exchange="SIMULATED")
+        resolved = SimulationOrchestrator._resolve_exchange(
+            mkt_spec=spec,
+            candidate_source={},
+            base_config={
+                "assets": [
+                    {
+                        "base_ticker_symbol": "ETH",
+                        "quote_ticker_symbol": "USD",
+                        "exchange": "BINANCE",
+                    },
+                    {
+                        "base_ticker_symbol": "BTC",
+                        "quote_ticker_symbol": "USD",
+                        "exchange": "CRYPTO_DOT_COM",
+                    },
+                ]
+            },
+            target_ticker="BTC_USD",
+        )
+        assert resolved == "CRYPTO_DOT_COM"
+
+    def test_fetch_tick_price_returns_live_flag_and_forwards_exchange(self) -> None:
+        rest_manager = MagicMock()
+        rest_manager.get_market_data.return_value = MarketData(
+            volume=Decimal("5"),
+            high_price=Decimal("50500"),
+            low_price=Decimal("49900"),
+            close_price=Decimal("50250"),
+            timestamp=1_700_000_000,
+        )
+
+        price, is_live = SimulationOrchestrator._fetch_tick_price(
+            rest_manager=rest_manager,
+            exchange="CRYPTO_DOT_COM",
+            ticker="BTC_USD",
+            base_mkt_price=50000.0,
+            step_idx=0,
+        )
+        assert price == 50250.0
+        assert is_live is True
+        rest_manager.get_market_data.assert_called_once_with("CRYPTO_DOT_COM", "BTC_USD")
+
+    def test_fetch_tick_price_returns_synthetic_fallback_on_missing_feed(self) -> None:
+        rest_manager = MagicMock()
+        rest_manager.get_market_data.return_value = None
+
+        price, is_live = SimulationOrchestrator._fetch_tick_price(
+            rest_manager=rest_manager,
+            exchange="CRYPTO_DOT_COM",
+            ticker="BTC_USD",
+            base_mkt_price=50000.0,
+            step_idx=3,
+        )
+        assert price == 50000.0
+        assert is_live is False
+
 
