@@ -99,14 +99,6 @@ class MarketDataStore:
                 return None
             return max(by_timestamp)
 
-    def latest_observation(self, ticker_symbol: str) -> Optional[MarketData]:
-        """Return the most recent recorded MarketData observation for a ticker."""
-        with self._lock:
-            by_timestamp = self._observations.get(ticker_symbol)
-            if not by_timestamp:
-                return None
-            return by_timestamp[max(by_timestamp)]
-
     def export_observations(self) -> dict[str, tuple[MarketData, ...]]:
         with self._lock:
             return {

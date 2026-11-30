@@ -528,7 +528,6 @@ class ChatApp:
         )
         simulation_market_data_provider = LiveSimulationMarketDataProvider(
             event_bus=event_bus,
-            fallback_store=trading_proxy.get_market_data_store(),
         )
         simulation_market_data_provider.subscribe()
         app.state.simulation_market_data_provider = simulation_market_data_provider

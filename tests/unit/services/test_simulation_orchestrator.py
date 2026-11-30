@@ -19,7 +19,6 @@ from src.database.repositories.providers.postgres_experiment_repository import (
 )
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.events.message_event_bus import MessageEventBus
-from src.recorder.market_data_store import MarketDataStore
 from src.server.services.promotion_policy import PromotionPolicy
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
@@ -320,39 +319,6 @@ class TestLiveSimulationMarketDataProvider:
             provider.close()
             event_bus.close()
 
-    def test_falls_back_to_market_data_store_before_first_event(self) -> None:
-        event_bus = MessageEventBus()
-        store = MarketDataStore(max_age=None)
-        recorded = MarketData(
-            volume=Decimal("12"),
-            high_price=Decimal("50200"),
-            low_price=Decimal("49800"),
-            close_price=Decimal("50050"),
-            timestamp=1_700_000_000,
-        )
-        store.record("BTC_USD", recorded)
-
-        provider = LiveSimulationMarketDataProvider(
-            event_bus=event_bus,
-            fallback_store=store,
-        )
-        provider.subscribe()
-        try:
-            assert provider("CRYPTO_DOT_COM", "BTC_USD") == recorded
-
-            live_tick = MarketData(
-                volume=Decimal("20"),
-                high_price=Decimal("51200"),
-                low_price=Decimal("50800"),
-                close_price=Decimal("51000"),
-                timestamp=1_700_000_060,
-            )
-            event_bus.publish(MarketDataEvent(ticker_symbol="BTC_USD", market_data=live_tick))
-            assert provider("CRYPTO_DOT_COM", "BTC_USD") == live_tick
-        finally:
-            provider.close()
-            event_bus.close()
-
     def test_close_unsubscribes_from_event_bus(self) -> None:
         event_bus = MessageEventBus()
         provider = LiveSimulationMarketDataProvider(event_bus=event_bus)
@@ -372,7 +338,7 @@ class TestLiveSimulationMarketDataProvider:
         finally:
             event_bus.close()
 
-    def test_returns_none_when_no_event_or_fallback_available(self) -> None:
+    def test_returns_none_when_no_event_received(self) -> None:
         event_bus = MessageEventBus()
         provider = LiveSimulationMarketDataProvider(event_bus=event_bus)
         try:
