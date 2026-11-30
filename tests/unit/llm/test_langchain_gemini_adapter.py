@@ -164,6 +164,24 @@ class TestLangChainGeminiAdapter(unittest.TestCase):
         self.assertEqual(response, "The maker fee is 0.1%.")
         mock_tool.invoke.assert_called_once_with({"ticker_symbol": "BTC_USD"})
 
+    @patch("src.llm.langchain_gemini_adapter.ChatGoogleGenerativeAI")
+    def test_gemini_3_5_defaults_thinking_budget_to_none(self, mock_chat_gemini):
+        mock_instance = MagicMock()
+        mock_chat_gemini.return_value = mock_instance
+
+        LangChainGeminiAdapter(model_name="gemini-3.5-flash-lite", api_key="ai-test")
+
+        mock_chat_gemini.assert_called_once_with(
+            model="gemini-3.5-flash-lite",
+            google_api_key="ai-test",
+            base_url=None,
+            temperature=0.0,
+            timeout=60.0,
+            max_retries=2,
+            max_output_tokens=None,
+            thinking_budget=None,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
