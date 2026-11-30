@@ -5,7 +5,6 @@ from typing import Optional
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.llm_adapter import LlmAdapter
 from src.agent.configuration.backtest_regime_provider import (
     BacktestRegimePerformanceProvider,
@@ -27,11 +26,11 @@ class ConfigurationGraph:
             self,
             llm: LlmAdapter,
             configuration_service: ConfigurationService,
-            db_manager: Optional[DatabaseManager] = None,
+            regime_performance_provider: Optional[BacktestRegimePerformanceProvider] = None,
     ):
         self._llm = llm
         self._configuration_service = configuration_service
-        self._db_manager = db_manager
+        self._regime_performance_provider = regime_performance_provider
 
     @staticmethod
     def route_after_validation(state: ConfigurationAgentState) -> str:
@@ -50,18 +49,13 @@ class ConfigurationGraph:
     def build(self) -> CompiledStateGraph:
         builder = StateGraph(ConfigurationAgentState)
 
-        regime_provider = (
-            BacktestRegimePerformanceProvider(db_manager=self._db_manager)
-            if self._db_manager is not None
-            else None
-        )
         builder.add_node("load_configuration", LoadConfigurationNode(self._configuration_service))
         builder.add_node(
             "generate_proposal",
             GenerateProposalNode(
                 self._llm,
                 self._configuration_service,
-                regime_performance_provider=regime_provider,
+                regime_performance_provider=self._regime_performance_provider,
             ),
         )
         builder.add_node("validate_proposal", ValidateProposalNode(self._configuration_service))
