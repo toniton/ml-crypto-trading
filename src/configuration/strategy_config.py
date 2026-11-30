@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from api.interfaces.trade_action import TradeAction
 from src.core.expressions.expression_parser import ExpressionParser
+from src.trading.regimes.market_regime import MarketRegime
 from src.trading.strategies.models.strategy_schedule import StrategySchedule
 
 
@@ -62,6 +63,36 @@ class StrategyConfig(BaseModel):
         description="Weekly trading schedule and timezone.",
         json_schema_extra={"mutable": True},
     )
+    allowed_regimes: Optional[list[MarketRegime]] = Field(
+        default=None,
+        description=(
+            "Optional list of market regimes in which this strategy is active. "
+            "None or empty means active in all regimes."
+        ),
+        json_schema_extra={"mutable": True},
+    )
+
+    @field_validator("allowed_regimes", mode="before")
+    @classmethod
+    def _normalize_allowed_regimes(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, (list, tuple, set, frozenset)):
+            if not value:
+                return None
+            normalized: list[MarketRegime] = []
+            seen: set[MarketRegime] = set()
+            for item in value:
+                regime = (
+                    item
+                    if isinstance(item, MarketRegime)
+                    else MarketRegime(str(item).strip().upper())
+                )
+                if regime not in seen:
+                    seen.add(regime)
+                    normalized.append(regime)
+            return normalized
+        return value
 
     @field_validator("weight", mode="before")
     @classmethod

@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from src.configuration.strategy_config import StrategyConfig
 from src.core.interfaces.trading_strategy import TradingStrategy
+from src.trading.regimes.market_regime import MarketRegime
 from src.trading.strategies.models.strategy_schedule import (
     StrategySchedule,
     TradingWindow,
@@ -68,26 +69,50 @@ class StrategyWeightResolver:
             for window in schedule.windows
         )
 
+    @staticmethod
+    def _coerce_regime(regime: MarketRegime | str | None) -> MarketRegime | None:
+        if regime is None:
+            return None
+        if isinstance(regime, MarketRegime):
+            return regime
+        try:
+            return MarketRegime(regime.strip().upper())
+        except ValueError:
+            return None
+
+    @classmethod
+    def is_regime_allowed(
+            cls,
+            strategy: StrategyConfig | TradingStrategy,
+            regime: MarketRegime | str | None,
+    ) -> bool:
+        allowed_regimes = strategy.allowed_regimes
+        if not allowed_regimes:
+            return True
+        resolved_regime = cls._coerce_regime(regime)
+        if resolved_regime is None:
+            return False
+        return resolved_regime in allowed_regimes
+
     @classmethod
     def resolve_effective_weight(
             cls,
             strategy: StrategyConfig | TradingStrategy,
             timestamp: datetime | float,
+            regime: MarketRegime | str | None = None,
     ) -> float:
-        if not strategy.enabled:
-            return 0.0
-
-        if strategy.weight <= 0.0:
+        if (
+            not strategy.enabled
+            or strategy.weight <= 0.0
+            or not cls.is_regime_allowed(strategy, regime)
+        ):
             return 0.0
 
         schedule = strategy.schedule
         if schedule is None:
             return float(strategy.weight)
 
-        if not schedule.windows:
-            return 0.0
-
-        if cls.is_schedule_active(schedule, timestamp):
+        if schedule.windows and cls.is_schedule_active(schedule, timestamp):
             return float(strategy.weight)
 
         return 0.0

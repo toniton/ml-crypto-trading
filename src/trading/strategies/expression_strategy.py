@@ -18,6 +18,7 @@ class ExpressionStrategy(RuleBasedTradingStrategy, ApplicationLoggingMixin):
             weight=config.weight,
             schedule=config.schedule,
             enabled=config.enabled,
+            allowed_regimes=config.allowed_regimes,
         )
         self.config = config
         self.action = config.action
