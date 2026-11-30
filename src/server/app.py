@@ -94,6 +94,7 @@ from src.server.services.main_promotion_service import MainPromotionService
 from src.server.services.promotion_policy import PromotionPolicy
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
+from src.simulation.live_market_data_provider import LiveSimulationMarketDataProvider
 from src.agent.runtime_debug.service import RuntimeDebugService
 from src.vcs.application.service import VCSService
 from src.vcs.domain.exceptions import InvalidReferenceError, VcsError
@@ -215,6 +216,7 @@ class ChatApp:
                 await asyncio.to_thread(_app_instance.state.simulation_orchestrator.recover_interrupted_runs)
             yield
             runtime_collector.stop_monitoring()
+            simulation_market_data_provider.close()
             timeline_projector.close()
             hook_manager.close(wait=False)
 
@@ -524,11 +526,17 @@ class ChatApp:
             db_manager=db_manager,
             policy=promotion_policy,
         )
+        simulation_market_data_provider = LiveSimulationMarketDataProvider(
+            event_bus=event_bus,
+        )
+        simulation_market_data_provider.subscribe()
+        app.state.simulation_market_data_provider = simulation_market_data_provider
         simulation_orchestrator = SimulationOrchestrator(
             db_manager=db_manager,
             report_service=simulation_report_service,
             vcs_service=vcs,
             policy=promotion_policy,
+            market_data_provider=simulation_market_data_provider,
         )
         main_promotion_service = MainPromotionService(
             db_manager=db_manager,

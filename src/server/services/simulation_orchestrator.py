@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
@@ -28,6 +29,21 @@ from src.server.services.simulation_report_service import SimulationReportServic
 from src.simulation.simulated_account import SimulatedAccount
 from src.simulation.simulated_rest_manager import SimulatedRestManager
 from src.vcs.application.service import VCSService
+
+
+@dataclass(frozen=True)
+class SimulationRunContext:  # pylint: disable=too-many-instance-attributes
+    """Immutable parameters passed to a background simulation worker."""
+
+    run_id: str
+    baseline_run_id: str
+    exchange: str
+    mkt_spec: SimulatedRunMarketDataSpec
+    exec_spec: SimulatedRunExecutionSpec
+    candidate_effective_config: dict[str, Any]
+    baseline_effective_config: dict[str, Any]
+    cancel_event: threading.Event
+    conclude_event: threading.Event
 
 
 class SimulationOrchestrator(ApplicationLoggingMixin):
@@ -192,24 +208,33 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                 },
             )
 
+        resolved_exchange = self._resolve_exchange(
+            mkt_spec=mkt_spec,
+            candidate_source=candidate_source,
+            base_config=base_config,
+            target_ticker=target_ticker,
+        )
+
         cancel_event = threading.Event()
         conclude_event = threading.Event()
         with self._lock:
             self._cancellation_events[run_id] = cancel_event
             self._conclude_events[run_id] = conclude_event
 
+        run_context = SimulationRunContext(
+            run_id=run_id,
+            baseline_run_id=baseline_run_id,
+            exchange=resolved_exchange,
+            mkt_spec=mkt_spec,
+            exec_spec=exec_spec,
+            candidate_effective_config=candidate_effective_config,
+            baseline_effective_config=baseline_effective_config,
+            cancel_event=cancel_event,
+            conclude_event=conclude_event,
+        )
         worker = threading.Thread(
             target=self._run_simulation_worker,
-            args=(
-                run_id,
-                baseline_run_id,
-                mkt_spec,
-                exec_spec,
-                candidate_effective_config,
-                baseline_effective_config,
-                cancel_event,
-                conclude_event,
-            ),
+            args=(run_context,),
             daemon=True,
             name=f"sim_worker_{run_id}",
         )
@@ -350,17 +375,54 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                 offset += page_size
             return recovered_count
 
+    @staticmethod
+    def _resolve_exchange(
+            mkt_spec: SimulatedRunMarketDataSpec,
+            candidate_source: dict[str, Any],
+            base_config: dict[str, Any],
+            target_ticker: str,
+    ) -> str:
+        spec_exchange = (mkt_spec.exchange or "").strip()
+        if spec_exchange and spec_exchange.upper() != "SIMULATED":
+            return spec_exchange
+
+        for cfg in (candidate_source, base_config):
+            if not isinstance(cfg, dict):
+                continue
+            direct_exchange = cfg.get("exchange")
+            if isinstance(direct_exchange, str) and direct_exchange.strip():
+                return direct_exchange.strip()
+            assets = cfg.get("assets")
+            if not isinstance(assets, list):
+                continue
+            for asset in assets:
+                if not isinstance(asset, dict):
+                    continue
+                symbol = asset.get("ticker_symbol") or (
+                    f"{asset.get('base_ticker_symbol')}_{asset.get('quote_ticker_symbol')}"
+                    if asset.get("base_ticker_symbol") and asset.get("quote_ticker_symbol")
+                    else None
+                )
+                if symbol == target_ticker:
+                    asset_exchange = asset.get("exchange")
+                    if isinstance(asset_exchange, str) and asset_exchange.strip():
+                        return asset_exchange.strip()
+
+        return spec_exchange or "SIMULATED"
+
     def _run_simulation_worker(  # pylint: disable=too-many-locals,too-many-statements,too-many-branches
             self,
-            run_id: str,
-            baseline_run_id: str,
-            mkt_spec: SimulatedRunMarketDataSpec,
-            exec_spec: SimulatedRunExecutionSpec,
-            candidate_effective_config: dict[str, Any],
-            baseline_effective_config: dict[str, Any],
-            cancel_event: threading.Event,
-            conclude_event: threading.Event,
+            ctx: SimulationRunContext,
     ) -> None:
+        run_id = ctx.run_id
+        baseline_run_id = ctx.baseline_run_id
+        exchange = ctx.exchange
+        mkt_spec = ctx.mkt_spec
+        exec_spec = ctx.exec_spec
+        candidate_effective_config = ctx.candidate_effective_config
+        baseline_effective_config = ctx.baseline_effective_config
+        cancel_event = ctx.cancel_event
+        conclude_event = ctx.conclude_event
         try:
             if cancel_event.is_set():
                 return
@@ -428,16 +490,22 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                 if not mkt_spec.real_time and step_idx >= target_trades:
                     break
 
-                tick_price = self._fetch_tick_price(
+                tick_price, is_live_tick = self._fetch_tick_price(
                     cand_rest,
+                    exchange,
                     ticker,
                     base_mkt_price,
                     step_idx,
-                    diagnostics,
                 )
+                if is_live_tick:
+                    base_mkt_price = tick_price
+                else:
+                    diagnostics["missed_ticks"] = int(diagnostics.get("missed_ticks", 0)) + 1
+                    diagnostics["telemetry_available"] = False
 
                 self._execute_simulated_step(
                     step_idx=step_idx,
+                    exchange=exchange,
                     ticker=ticker,
                     base_curr=base_curr,
                     quote_curr=quote_curr,
@@ -456,6 +524,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
 
                 self._execute_simulated_step(
                     step_idx=step_idx,
+                    exchange=exchange,
                     ticker=ticker,
                     base_curr=base_curr,
                     quote_curr=quote_curr,
@@ -554,24 +623,24 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
     @staticmethod
     def _fetch_tick_price(
             rest_manager: SimulatedRestManager,
+            exchange: str,
             ticker: str,
             base_mkt_price: float,
             step_idx: int,
-            diagnostics: dict[str, Any],
-    ) -> float:
+    ) -> tuple[float, bool]:
         try:
-            mkt = rest_manager.get_market_data("BINANCE", ticker)
+            mkt = rest_manager.get_market_data(exchange, ticker)
             if mkt and mkt.close_price and float(mkt.close_price) > 0:
-                return float(mkt.close_price)
-        except Exception:
+                return float(mkt.close_price), True
+        except Exception:  # pylint: disable=broad-except
             pass
-        diagnostics["missed_ticks"] = int(diagnostics.get("missed_ticks", 0)) + 1
-        diagnostics["telemetry_available"] = False
-        return round(base_mkt_price * (1.0 + 0.002 * ((step_idx % 7) - 3)), 2)
+        synthetic = round(base_mkt_price * (1.0 + 0.002 * ((step_idx % 7) - 3)), 2)
+        return synthetic, False
 
     @staticmethod
     def _execute_simulated_step(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals,too-many-branches,too-many-statements
             step_idx: int,
+            exchange: str,
             ticker: str,
             base_curr: str,
             quote_curr: str,
@@ -660,7 +729,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         if qty > Decimal("0.0"):
             try:
                 rest_manager.place_order(
-                    exchange="BINANCE",
+                    exchange=exchange,
                     uuid=order_uuid,
                     ticker_symbol=ticker,
                     quantity=str(qty),
