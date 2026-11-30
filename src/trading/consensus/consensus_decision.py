@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from api.interfaces.trade_action import TradeAction
 
@@ -12,6 +12,7 @@ class ConsensusDecision:
     votes: dict[str, bool]
     weights: dict[str, float]
     factor: float
+    strategy_rejections: dict[str, str] = field(default_factory=dict)
 
     @property
     def true_count(self) -> int:

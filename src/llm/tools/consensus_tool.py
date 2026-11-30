@@ -10,6 +10,7 @@ from api.interfaces.trade_action import TradeAction
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.trading.consensus.consensus_manager import ConsensusManager
 from src.trading.markets.market_data_manager import MarketDataManager
+from src.trading.regimes.market_regime_detector import MarketRegimeDetector
 from src.trading.session.session_manager import SessionManager
 
 
@@ -70,8 +71,9 @@ class ConsensusTool(BaseTool, ApplicationLoggingMixin):
         try:
             market_data = self.market_data_manager.get_market_data(asset)
             candles = self.market_data_manager.get_candles(asset)
+            regime = MarketRegimeDetector().detect(candles, market_data).regime
             decision = self.consensus_manager.evaluate(
-                trade_action, asset.ticker_symbol, context, market_data, candles
+                trade_action, asset.ticker_symbol, context, market_data, candles, regime=regime
             )
         except Exception as exc:  # pylint: disable=broad-except
             return f"Error evaluating consensus for {asset.ticker_symbol}: {exc}"

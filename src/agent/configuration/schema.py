@@ -5,7 +5,10 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field, TypeAdapter
 
+from src.configuration.strategies_config import StrategiesConfig
+from src.configuration.strategy_config import StrategyType
 from src.configuration.trading_config import TradingConfig
+from src.trading.strategies.strategy_registry import StrategyRegistry
 
 
 class ConfigField(BaseModel):
@@ -17,6 +20,10 @@ class ConfigField(BaseModel):
     constraints: list[str] = Field(
         default_factory=list,
         description="Machine-checkable constraints, e.g. '0.50 <= value <= 0.95'.",
+    )
+    inherited_note: Optional[str] = Field(
+        default=None,
+        description="Effective value inherited from predefined defaults when the raw value is unset.",
     )
 
 
@@ -68,20 +75,23 @@ def _effective_schema(field_schema: dict[str, Any], schema_defs: dict[str, Any])
     return unwrapped_schema
 
 
+_JSON_TYPE_MAP = {
+    "number": "decimal",
+    "integer": "int",
+    "string": "string",
+    "boolean": "bool",
+}
+
+
 def _derive_type(field_schema: dict[str, Any], schema_defs: dict[str, Any]) -> str:
     effective_schema = _effective_schema(field_schema, schema_defs)
     if "enum" in effective_schema:
         return "enum"
     json_type = effective_schema.get("type")
-    if json_type == "number":
-        return "decimal"
-    if json_type == "integer":
-        return "int"
-    if json_type == "string":
-        return "string"
-    if json_type == "boolean":
-        return "bool"
-    return "string"
+    if json_type == "array":
+        item_schema = _effective_schema(effective_schema.get("items", {}), schema_defs)
+        return "list[enum]" if "enum" in item_schema else "list"
+    return _JSON_TYPE_MAP.get(str(json_type), "string")
 
 
 def _derive_constraints(field_schema: dict[str, Any], schema_defs: dict[str, Any]) -> list[str]:
@@ -91,6 +101,13 @@ def _derive_constraints(field_schema: dict[str, Any], schema_defs: dict[str, Any
     if "enum" in effective_schema:
         allowed_values = ", ".join(str(value) for value in effective_schema["enum"])
         constraints.append(f"value in {{{allowed_values}}}")
+        return constraints
+
+    if effective_schema.get("type") == "array":
+        item_schema = _effective_schema(effective_schema.get("items", {}), schema_defs)
+        if "enum" in item_schema:
+            allowed_values = ", ".join(str(value) for value in item_schema["enum"])
+            constraints.append(f"list of values in {{{allowed_values}}}, or null for all")
         return constraints
 
     if "exclusiveMinimum" in effective_schema:
@@ -154,6 +171,37 @@ def _derive_description(field_schema: dict[str, Any], schema_defs: dict[str, Any
 
 
 class ConfigurationSchema:
+    def __init__(self, strategy_registry: Optional[StrategyRegistry] = None):
+        self._strategy_registry = strategy_registry
+        self._registry_loaded = strategy_registry is not None
+
+    def _get_strategy_registry(self) -> Optional[StrategyRegistry]:
+        if not self._registry_loaded:
+            self._registry_loaded = True
+            try:
+                self._strategy_registry = StrategyRegistry(StrategiesConfig().strategies)
+            except (OSError, ValueError):
+                self._strategy_registry = None
+        return self._strategy_registry
+
+    def _inherited_strategy_note(
+            self,
+            field_name: str,
+            list_entry: dict,
+            item_field_name: str,
+            raw_value: Any,
+    ) -> Optional[str]:
+        if field_name != "strategies" or item_field_name != "expression" or raw_value is not None:
+            return None
+        if str(list_entry.get("type", "")).upper() != StrategyType.DYNAMIC.value:
+            return None
+        strategy_name = str(list_entry.get("name", ""))
+        registry = self._get_strategy_registry()
+        predefined = registry.find(strategy_name) if registry and strategy_name else None
+        if predefined is not None and predefined.expression is not None:
+            return f"inherited from strategies.yaml: {predefined.expression!r}"
+        return None
+
     @staticmethod
     def asset_symbol(asset_entry: dict) -> str:
         return f"{asset_entry.get('base_ticker_symbol', '?')}_{asset_entry.get('quote_ticker_symbol', '?')}"
@@ -204,16 +252,25 @@ class ConfigurationSchema:
         return ConfigurationSchema._descend_path(raw_config, path.split("."))
 
     @staticmethod
-    def set_value(raw_config: dict, path: str, value: Any) -> bool:
+    def set_value(raw_config: dict, path: str, value: Any, *, allow_create: bool = False) -> bool:
         path_parts = path.split(".")
         target = ConfigurationSchema._descend_path(raw_config, path_parts[:-1])
         last_part = path_parts[-1]
-        if not isinstance(target, dict) or last_part not in target:
+        if not isinstance(target, dict):
+            return False
+        if not allow_create and last_part not in target:
             return False
         target[last_part] = value
         return True
 
-    def _build_config_field(self, raw_config: dict, path: str, field_schema: dict, schema_defs: dict) -> ConfigField:
+    def _build_config_field(
+            self,
+            raw_config: dict,
+            path: str,
+            field_schema: dict,
+            schema_defs: dict,
+            inherited_note: Optional[str] = None,
+    ) -> ConfigField:
         return ConfigField(
             path=path,
             value=self.get_value(raw_config, path),
@@ -221,6 +278,7 @@ class ConfigurationSchema:
             type=_derive_type(field_schema, schema_defs),
             mutable=_derive_mutable(field_schema),
             constraints=_derive_constraints(field_schema, schema_defs),
+            inherited_note=inherited_note,
         )
 
     def _build_top_level_fields(self, raw_config: dict, schema_properties: dict, schema_defs: dict) -> list[ConfigField]:
@@ -253,7 +311,14 @@ class ConfigurationSchema:
                 continue
             for item_field_name, item_field_schema in item_properties.items():
                 path = f"assets.{asset_symbol}.{field_name}.{entry_key}.{item_field_name}"
-                fields.append(self._build_config_field(raw_config, path, item_field_schema, schema_defs))
+                inherited_note = self._inherited_strategy_note(
+                    field_name, list_entry, item_field_name, self.get_value(raw_config, path)
+                )
+                fields.append(
+                    self._build_config_field(
+                        raw_config, path, item_field_schema, schema_defs, inherited_note=inherited_note
+                    )
+                )
         return fields
 
     def _build_nested_object_fields(
@@ -324,8 +389,9 @@ class ConfigurationSchema:
         lines = ["Current configuration fields available to change:"]
         for field in sorted(fields, key=lambda f: f.path):
             mutability_label = "editable" if field.mutable else "locked"
+            inherited_suffix = f" ({field.inherited_note})" if field.inherited_note else ""
             lines.append(
-                f"- {field.path} [{mutability_label}, {field.type}] = {field.value!r} "
+                f"- {field.path} [{mutability_label}, {field.type}] = {field.value!r}{inherited_suffix} "
                 f"-- {field.description}"
             )
             for constraint in field.constraints:

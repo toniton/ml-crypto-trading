@@ -166,7 +166,8 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
     def _evaluate_decision(
             self, asset: Asset, action: TradeAction,
             trading_context: TradingContext,
-            market_data: MarketData, candles: list[Candle]
+            market_data: MarketData, candles: list[Candle],
+            regime: Optional[MarketRegime] = None,
     ) -> Optional[ConsensusDecision]:
         if not self.protection_manager.can_trade(asset.key, action, trading_context, market_data):
             self._publish_event(DecisionRejectedEvent(
@@ -178,7 +179,7 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
             return None
 
         decision = self.consensus_manager.evaluate(
-            action, asset.ticker_symbol, trading_context, market_data, candles
+            action, asset.ticker_symbol, trading_context, market_data, candles, regime=regime
         )
         self._publish_event(StrategyEvaluatedEvent(
             symbol=asset.ticker_symbol,
@@ -276,6 +277,7 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
             vote_ratio=decision.vote_ratio,
             winning_strategy=self._resolve_winning_strategy(decision),
             strategy_attributions=self._resolve_strategy_attributions(decision),
+            strategy_rejections=dict(decision.strategy_rejections) or None,
         )
 
     def _build_portfolio_snapshot(self, asset: Asset, trading_context: Optional[TradingContext]) -> PortfolioSnapshot:
@@ -366,7 +368,9 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
         portfolio_snapshot = self._build_portfolio_snapshot(asset, trading_context)
         commit_hash = self.session_manager.get_current_commit_hash() if self.session_manager else None
 
-        decision = self._evaluate_decision(asset, TradeAction.BUY, trading_context, market_data, candles)
+        decision = self._evaluate_decision(
+            asset, TradeAction.BUY, trading_context, market_data, candles, regime=regime_metrics.regime
+        )
         consensus_snapshot = self._build_consensus_snapshot(TradeAction.BUY, decision)
 
         if decision is None or not decision.quorum:
@@ -691,12 +695,20 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
                 observed_at=float(market_data.timestamp),
             )
         )
+        if trading_context:
+            trading_context.regime = regime_metrics.regime.value
+            trading_context.regime_volatility = regime_metrics.volatility
+            trading_context.regime_trend_strength = regime_metrics.trend_strength
+            trading_context.regime_liquidity = regime_metrics.liquidity
+            trading_context.regime_spread = regime_metrics.spread
         market_snapshot = self._build_market_snapshot(market_data, candles)
         regime_snapshot = self._build_regime_snapshot(regime_metrics)
         portfolio_snapshot = self._build_portfolio_snapshot(asset, trading_context)
         commit_hash = self.session_manager.get_current_commit_hash() if self.session_manager else None
 
-        decision = self._evaluate_decision(asset, TradeAction.SELL, trading_context, market_data, candles)
+        decision = self._evaluate_decision(
+            asset, TradeAction.SELL, trading_context, market_data, candles, regime=regime_metrics.regime
+        )
         consensus_snapshot = self._build_consensus_snapshot(TradeAction.SELL, decision)
 
         if decision is None or not decision.quorum:

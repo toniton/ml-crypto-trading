@@ -9,6 +9,7 @@ from src.agent.configuration.models import ConfigurationProposal, ValidationResu
 from src.configuration.trading_config import TradingConfig
 from src.core.interfaces.database_manager import DatabaseManager
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
+from src.trading.regimes.market_regime import MarketRegime
 from src.vcs.application.service import VCSService
 from src.vcs.domain.exceptions import CommitNotFoundError, InvalidReferenceError
 
@@ -49,6 +50,7 @@ class ConfigurationService:
                 }
                 for asset_schedule in AssetSchedule
             ],
+            "regimes": [regime.value for regime in MarketRegime],
         }
 
     def commit_config(
