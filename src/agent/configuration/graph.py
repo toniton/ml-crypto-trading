@@ -6,8 +6,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from src.core.interfaces.llm_adapter import LlmAdapter
-from src.agent.configuration.backtest_regime_provider import (
-    BacktestRegimePerformanceProvider,
+from src.agent.configuration.backtest_regime_service import (
+    BacktestRegimePerformanceService,
 )
 from src.agent.configuration.configuration_service import ConfigurationService
 from src.agent.configuration.nodes.generate_proposal import GenerateProposalNode
@@ -26,11 +26,11 @@ class ConfigurationGraph:
             self,
             llm: LlmAdapter,
             configuration_service: ConfigurationService,
-            regime_performance_provider: Optional[BacktestRegimePerformanceProvider] = None,
+            regime_performance_service: Optional[BacktestRegimePerformanceService] = None,
     ):
         self._llm = llm
         self._configuration_service = configuration_service
-        self._regime_performance_provider = regime_performance_provider
+        self._regime_performance_service = regime_performance_service
 
     @staticmethod
     def route_after_validation(state: ConfigurationAgentState) -> str:
@@ -55,7 +55,7 @@ class ConfigurationGraph:
             GenerateProposalNode(
                 self._llm,
                 self._configuration_service,
-                regime_performance_provider=self._regime_performance_provider,
+                regime_performance_service=self._regime_performance_service,
             ),
         )
         builder.add_node("validate_proposal", ValidateProposalNode(self._configuration_service))

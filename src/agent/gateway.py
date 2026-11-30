@@ -6,8 +6,8 @@ from typing import Any, AsyncIterator, List, Optional, Union
 from src.core.interfaces.llm_adapter import ChatTurn, LlmAdapter
 from src.agent.actions.service import AgentApprovalService
 from src.agent.backtest.graph import BacktestGraph
-from src.agent.configuration.backtest_regime_provider import (
-    BacktestRegimePerformanceProvider,
+from src.agent.configuration.backtest_regime_service import (
+    BacktestRegimePerformanceService,
 )
 from src.agent.configuration.configuration_service import ConfigurationService
 from src.agent.configuration.graph import ConfigurationGraph
@@ -269,8 +269,8 @@ class AgentGateway:
                 graph=ConfigurationGraph(
                     llm,
                     configuration_service,
-                    regime_performance_provider=(
-                        BacktestRegimePerformanceProvider(db_manager=vcs.db_manager)
+                    regime_performance_service=(
+                        BacktestRegimePerformanceService(db_manager=vcs.db_manager)
                         if vcs.db_manager is not None
                         else None
                     ),

@@ -5,8 +5,8 @@ from unittest.mock import MagicMock
 
 from api.interfaces.backtest_request import BacktestRequest, ExecutionConfiguration
 from api.interfaces.trade import Trade
-from src.agent.configuration.backtest_regime_provider import (
-    BacktestRegimePerformanceProvider,
+from src.agent.configuration.backtest_regime_service import (
+    BacktestRegimePerformanceService,
 )
 from src.agent.configuration.configuration_service import ConfigurationService
 from src.agent.configuration.models import ConfigChange, ConfigurationProposal
@@ -170,7 +170,7 @@ class TestConfigurationServiceAllowedRegimesProposal:
         assert validation.errors
 
 
-class TestBacktestRegimePerformanceProvider:
+class TestBacktestRegimePerformanceService:
     def test_formats_latest_completed_backtest_strategy_by_regime(self) -> None:
         completed_btc = BacktestSession(
             id="bt_btc_latest",
@@ -214,8 +214,8 @@ class TestBacktestRegimePerformanceProvider:
         uow = db_manager.get_unit_of_work.return_value.__enter__.return_value
         uow.get_repository.return_value = repo
 
-        provider = BacktestRegimePerformanceProvider(db_manager=db_manager)
-        summary = provider.build_summary(target_asset="BTC_USD")
+        service = BacktestRegimePerformanceService(db_manager=db_manager)
+        summary = service.build_summary(target_asset="BTC_USD")
 
         assert "BACKTEST STRATEGY PERFORMANCE BY REGIME" in summary
         assert "Asset BTC_USD (backtest session bt_btc_latest)" in summary
@@ -237,8 +237,8 @@ class TestGenerateProposalNodeRegimeContext:
         )
         llm.generate_structured.return_value = expected_proposal
 
-        provider = MagicMock(spec=BacktestRegimePerformanceProvider)
-        provider.build_summary.return_value = (
+        regime_service = MagicMock(spec=BacktestRegimePerformanceService)
+        regime_service.build_summary.return_value = (
             "BACKTEST STRATEGY PERFORMANCE BY REGIME (latest completed backtests):\n"
             "Asset BTC_USD: TrendFollowingBuy -> TRENDING_UP +50.00"
         )
@@ -247,7 +247,7 @@ class TestGenerateProposalNodeRegimeContext:
         node = GenerateProposalNode(
             llm=llm,
             configuration_service=service,
-            regime_performance_provider=provider,
+            regime_performance_service=regime_service,
         )
         request = AgentRoute(
             target_agent="configuration",
@@ -261,7 +261,7 @@ class TestGenerateProposalNodeRegimeContext:
 
         node({"request": request, "catalog_context": "catalog"})
 
-        provider.build_summary.assert_called_once_with(target_asset="BTC_USD")
+        regime_service.build_summary.assert_called_once_with(target_asset="BTC_USD")
         call_kwargs = llm.generate_structured.call_args.kwargs
         assert "BACKTEST STRATEGY PERFORMANCE BY REGIME" in call_kwargs["prompt"]
 
@@ -275,12 +275,12 @@ class TestGenerateProposalNodeRegimeContext:
             risks=[],
         )
 
-        provider = MagicMock(spec=BacktestRegimePerformanceProvider)
+        regime_service = MagicMock(spec=BacktestRegimePerformanceService)
         service = MagicMock(spec=ConfigurationService)
         node = GenerateProposalNode(
             llm=llm,
             configuration_service=service,
-            regime_performance_provider=provider,
+            regime_performance_service=regime_service,
         )
         request = AgentRoute(
             target_agent="configuration",
@@ -294,4 +294,4 @@ class TestGenerateProposalNodeRegimeContext:
 
         node({"request": request, "catalog_context": "catalog"})
 
-        provider.build_summary.assert_not_called()
+        regime_service.build_summary.assert_not_called()

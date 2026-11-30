@@ -16,7 +16,7 @@ from src.trading.analytics.trade_attribution_service import (
 )
 
 
-class BacktestRegimePerformanceProvider(AgentLoggingMixin):
+class BacktestRegimePerformanceService(AgentLoggingMixin):
     """Fetches and formats per-strategy regime performance from latest completed backtests."""
 
     DEFAULT_SESSION_SCAN_LIMIT = 50

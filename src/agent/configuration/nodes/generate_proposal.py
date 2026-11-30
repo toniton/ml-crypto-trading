@@ -3,8 +3,8 @@ from __future__ import annotations
 from typing import List, Optional
 
 from src.core.interfaces.llm_adapter import ChatTurn, LlmAdapter
-from src.agent.configuration.backtest_regime_provider import (
-    BacktestRegimePerformanceProvider,
+from src.agent.configuration.backtest_regime_service import (
+    BacktestRegimePerformanceService,
 )
 from src.agent.configuration.configuration_service import ConfigurationService
 from src.agent.configuration.models import ConfigurationProposal, ValidationResult
@@ -28,11 +28,11 @@ class GenerateProposalNode:
             self,
             llm: LlmAdapter,
             configuration_service: ConfigurationService,
-            regime_performance_provider: Optional[BacktestRegimePerformanceProvider] = None,
+            regime_performance_service: Optional[BacktestRegimePerformanceService] = None,
     ):
         self._llm = llm
         self._configuration_service = configuration_service
-        self._regime_performance_provider = regime_performance_provider
+        self._regime_performance_service = regime_performance_service
 
     def __call__(self, state: ConfigurationAgentState) -> dict:
         goal: AgentGoal = state["request"].goal
@@ -57,10 +57,10 @@ class GenerateProposalNode:
                 tool_context = f"\n\n{format_machine_snapshot()}\n"
 
         if (
-            self._regime_performance_provider is not None
+            self._regime_performance_service is not None
             and self._should_include_regime_performance(goal)
         ):
-            regime_summary = self._regime_performance_provider.build_summary(
+            regime_summary = self._regime_performance_service.build_summary(
                 target_asset=goal.target_asset
             )
             if regime_summary:
