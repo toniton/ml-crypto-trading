@@ -16,6 +16,7 @@ from src.database.repositories.providers.postgres_promotion_repository import (
 )
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.server.services.promotion_policy import PromotionPolicy
+from src.server.services.promotion_policy_service import PromotionPolicyService
 
 
 class SimulationReportService(ApplicationLoggingMixin):
@@ -23,9 +24,16 @@ class SimulationReportService(ApplicationLoggingMixin):
             self,
             db_manager: DatabaseManager,
             policy: Optional[PromotionPolicy] = None,
+            policy_service: Optional[PromotionPolicyService] = None,
     ) -> None:
         self._db_manager = db_manager
         self._policy = policy or PromotionPolicy()
+        self._policy_service = policy_service
+
+    def _get_policy(self) -> PromotionPolicy:
+        if self._policy_service is not None:
+            return self._policy_service.get_active_policy()
+        return self._policy
 
     def generate_and_save_report(
             self,
@@ -52,7 +60,8 @@ class SimulationReportService(ApplicationLoggingMixin):
             baseline_summary = self._calculate_metrics(baseline_trades, baseline_equity_curve, 0)
             summary.baseline_return_diff_pct = round(summary.net_return_pct - baseline_summary.net_return_pct, 4)
 
-        gate_b_result = self._policy.evaluate_gate_b(
+        active_policy = self._get_policy()
+        gate_b_result = active_policy.evaluate_gate_b(
             metrics=summary.model_dump(mode="json"),
             baseline_metrics=baseline_summary.model_dump(mode="json") if baseline_summary else None,
             operational_diagnostics=operational_diagnostics,
@@ -96,6 +105,7 @@ class SimulationReportService(ApplicationLoggingMixin):
                 "gate_name": gate_b_result.gate_name,
                 "decision": gate_b_result.decision.value,
                 "checks": [c.model_dump(mode="json") for c in gate_b_result.checks],
+                "policy_snapshot": active_policy.to_config().model_dump(mode="json"),
             },
         }
 
