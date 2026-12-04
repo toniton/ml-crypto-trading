@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+from collections.abc import Iterable
 from typing import Any
 
 from api.interfaces.candle import Candle
@@ -17,7 +18,7 @@ class TradingStrategy(abc.ABC, metaclass=abc.ABCMeta):
             weight: float = 1.0,
             schedule: Any | None = None,
             enabled: bool = True,
-            allowed_regimes: list[MarketRegime] | None = None,
+            allowed_regimes: Iterable[MarketRegime] | None = None,
             regime_weights: dict[MarketRegime, float] | None = None,
     ):
         self.action: TradeAction | None = None
@@ -25,8 +26,8 @@ class TradingStrategy(abc.ABC, metaclass=abc.ABCMeta):
         self.weight: float = weight
         self.schedule: Any | None = schedule
         self.enabled: bool = enabled
-        self.allowed_regimes: list[MarketRegime] | None = (
-            list(allowed_regimes) if allowed_regimes is not None else None
+        self.allowed_regimes: frozenset[MarketRegime] | None = (
+            frozenset(allowed_regimes) if allowed_regimes else None
         )
         self.regime_weights: dict[MarketRegime, float] | None = (
             dict(regime_weights) if regime_weights is not None else None

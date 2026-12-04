@@ -36,7 +36,7 @@ class ExpressionStrategy(RuleBasedTradingStrategy, ApplicationLoggingMixin):
             trading_context: TradingContext,
             market_data: MarketData,
             candles: list[Candle],
-    ):
+    ) -> bool:
         vote, _ = self.evaluate_with_reason(
             trade_action, ticker_symbol, trading_context, market_data, candles
         )
@@ -50,7 +50,6 @@ class ExpressionStrategy(RuleBasedTradingStrategy, ApplicationLoggingMixin):
             market_data: MarketData,
             candles: list[Candle],
     ) -> tuple[bool, str | None]:
-        """Evaluate expression strategy and return the failing condition when False."""
         if trade_action != self.action:
             return False, "Action mismatch"
 

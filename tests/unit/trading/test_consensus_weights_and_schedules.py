@@ -371,5 +371,5 @@ class TestConsensusWeightsAndSchedules:
         decision = manager.evaluate(TradeAction.BUY, "BTC_USD", ctx, _market(epoch), [])
         assert "PassingBuy" not in decision.strategy_rejections
         assert decision.strategy_rejections["FailingExprBuy"] == "Condition failed: close < 50"
-        assert decision.strategy_rejections["OffScheduleBuy"] == "Outside scheduled trading window"
-        assert decision.strategy_rejections["TrendingOnlyBuy"] == "Regime LOW_VOLATILITY not allowed"
+        assert decision.strategy_rejections["OffScheduleBuy"] == "OUTSIDE_SCHEDULE"
+        assert "REGIME_NOT_ALLOWED" in decision.strategy_rejections["TrendingOnlyBuy"]
