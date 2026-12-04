@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 from api.interfaces.drift import DriftSnapshotResponse
+from api.interfaces.research import StrategyResearchReport
 
 
 class LifecycleStage(str, Enum):
@@ -104,6 +105,7 @@ class StrategyScorecardResponse(BaseModel):
     regimes: list[RegimePerformanceSlice] = Field(default_factory=list)
     attribution: list[StrategyAttributionSlice] = Field(default_factory=list)
     latest_drift: Optional[DriftSnapshotResponse] = None
+    research_report: Optional[StrategyResearchReport] = None
 
 
 class ScorecardSnapshotSummary(BaseModel):
