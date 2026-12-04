@@ -439,3 +439,86 @@ def test_trading_executor_records_decision_with_dynamic_quantity_expression():
     assert saved_decision.sizing_snapshot.formula == "available_balance * 0.05 / close_price"
     assert saved_decision.sizing_snapshot.calculated_quantity is not None
 
+
+def test_trading_executor_populates_strategy_rejections_on_no_quorum():
+    asset = _create_test_asset()
+    event_bus = MagicMock(spec=EventBus)
+    decision_repo = MagicMock()
+
+    account_mgr = MagicMock()
+    account_mgr.get_quote_balance.return_value = AccountBalance(
+        currency="USD", available_balance=Decimal("10000")
+    )
+    market_mgr = MagicMock()
+    market_mgr.get_market_data.return_value = MarketData(
+        close_price=Decimal("50000"),
+        high_price=Decimal("51000"),
+        low_price=Decimal("49000"),
+        volume=Decimal("100"),
+        timestamp=1700000000.0,
+    )
+    market_mgr.get_candles.return_value = []
+    fees_mgr = MagicMock()
+    fees_mgr.get_instrument_fees.return_value = Fees(
+        maker_fee_pct=Decimal("0.001"), taker_fee_pct=Decimal("0.002")
+    )
+    consensus_mgr = MagicMock()
+    consensus_mgr.evaluate.return_value = ConsensusDecision(
+        trade_action=TradeAction.BUY,
+        ticker_symbol="BTC_USD",
+        votes={
+            "TrendBreakoutBuy": False,
+            "Trend Pullback Buy": False,
+            "Oversold Recovery Buy": False,
+        },
+        weights={
+            "TrendBreakoutBuy": 2.3,
+            "Trend Pullback Buy": 1.0,
+            "Oversold Recovery Buy": 3.0,
+        },
+        factor=0.7,
+        strategy_rejections={
+            "TrendBreakoutBuy": "Condition failed: close > highest(high, 20)",
+            "Trend Pullback Buy": "Condition failed: rsi < 45",
+            "Oversold Recovery Buy": "Condition failed: rsi < 30",
+        },
+    )
+
+    container = ManagerContainer(
+        account_manager=account_mgr,
+        fees_manager=fees_mgr,
+        order_manager=MagicMock(),
+        market_data_manager=market_mgr,
+        consensus_manager=consensus_mgr,
+        protection_manager=MagicMock(),
+        session_manager=MagicMock(),
+        websocket_manager=MagicMock(),
+        rest_manager=MagicMock(),
+        portfolio_risk_manager=None,
+        reconciliation_engine=MagicMock(),
+        health_monitor=None,
+        decision_manager=DecisionManager(repository=decision_repo),
+    )
+
+    executor = TradingExecutor(
+        assets=[asset],
+        manager_container=container,
+        activity_queue=Queue(),
+        position_sizer=PositionSizer(),
+        strategies_registry=StrategyRegistry(),
+        event_bus=event_bus,
+    )
+
+    executor._process_buy_asset(asset)
+
+    assert decision_repo.save.call_count == 1
+    saved_decision: TradingDecision = decision_repo.save.call_args[0][0]
+    assert saved_decision.status == DecisionStatus.REJECTED
+    assert saved_decision.rejection_reason == "NO_QUORUM"
+    assert saved_decision.consensus_snapshot.quorum_margin == -4.41
+    assert saved_decision.consensus_snapshot.strategy_rejections == {
+        "TrendBreakoutBuy": "Condition failed: close > highest(high, 20)",
+        "Trend Pullback Buy": "Condition failed: rsi < 45",
+        "Oversold Recovery Buy": "Condition failed: rsi < 30",
+    }
+

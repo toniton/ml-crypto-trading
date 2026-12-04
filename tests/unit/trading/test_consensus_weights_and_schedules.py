@@ -282,3 +282,94 @@ class TestConsensusWeightsAndSchedules:
 
         # Calling unregister again does not raise error
         manager.unregister_strategy(strat)
+
+    def test_quorum_margin_eliminates_floating_point_artifacts(self):
+        from src.trading.consensus.consensus_decision import ConsensusDecision
+
+        rejected = ConsensusDecision(
+            trade_action=TradeAction.BUY,
+            ticker_symbol="BTC_USD",
+            votes={
+                "TrendBreakoutBuy": False,
+                "Trend Pullback Buy": False,
+                "Oversold Recovery Buy": False,
+            },
+            weights={
+                "TrendBreakoutBuy": 2.3,
+                "Trend Pullback Buy": 1.0,
+                "Oversold Recovery Buy": 3.0,
+            },
+            factor=0.7,
+        )
+        assert rejected.quorum_margin == -4.41
+        assert rejected.quorum is False
+
+        tie = ConsensusDecision(
+            trade_action=TradeAction.BUY,
+            ticker_symbol="BTC_USD",
+            votes={"S1": True, "S2": False},
+            weights={"S1": 0.3, "S2": 3.0},
+            factor=0.1,
+        )
+        assert tie.quorum_margin == 0.0
+        assert tie.quorum is True
+
+    def test_consensus_records_strategy_rejection_reasons(self):
+        from src.trading.regimes.market_regime import MarketRegime
+
+        epoch = datetime(2026, 10, 12, 10, 0, tzinfo=timezone.utc).timestamp()  # Monday
+        ctx = _context()
+        ctx.regime = MarketRegime.LOW_VOLATILITY.value
+
+        passing_strat = ExpressionStrategy(
+            StrategyConfig(
+                name="PassingBuy",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 100",
+                weight=1.0,
+            )
+        )
+        failing_expr_strat = ExpressionStrategy(
+            StrategyConfig(
+                name="FailingExprBuy",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 100 and close < 50",
+                weight=2.0,
+            )
+        )
+        off_schedule_strat = ExpressionStrategy(
+            StrategyConfig(
+                name="OffScheduleBuy",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 100",
+                weight=1.0,
+                schedule=StrategySchedule(
+                    timezone="UTC",
+                    windows=[TradingWindow(days=[Weekday.TUESDAY], start_time=time(9, 0), end_time=time(17, 0))],
+                ),
+            )
+        )
+        disallowed_regime_strat = ExpressionStrategy(
+            StrategyConfig(
+                name="TrendingOnlyBuy",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 100",
+                weight=1.0,
+                allowed_regimes=[MarketRegime.TRENDING_UP],
+            )
+        )
+
+        manager = ConsensusManager()
+        manager.set_factors([_asset("BTC_USD", buy=0.7)])
+        for strat in (passing_strat, failing_expr_strat, off_schedule_strat, disallowed_regime_strat):
+            manager.register_strategy(strat)
+
+        decision = manager.evaluate(TradeAction.BUY, "BTC_USD", ctx, _market(epoch), [])
+        assert "PassingBuy" not in decision.strategy_rejections
+        assert decision.strategy_rejections["FailingExprBuy"] == "Condition failed: close < 50"
+        assert decision.strategy_rejections["OffScheduleBuy"] == "Outside scheduled trading window"
+        assert decision.strategy_rejections["TrendingOnlyBuy"] == "Regime LOW_VOLATILITY not allowed"
