@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 
 from api.interfaces.backtest_request import BacktestDataSourceType, BacktestRequest
 from api.interfaces.order import Order
@@ -79,27 +79,32 @@ class BacktestDriftDetector:
             trading_journal: TradingJournal,
             price_tolerance_pct: Decimal = Decimal("0.5"),
             vcs_service: VCSService | None = None,
+            initial_balance_provider: Callable[[str], Decimal | None] | None = None,
+            live_order_provider: Callable[[str, datetime, datetime], list[Order]] | None = None,
     ):
         self._backtest_service = backtest_service
         self._trading_journal = trading_journal
         self._price_tolerance_pct = price_tolerance_pct
         self._vcs_service = vcs_service
+        self._initial_balance_provider = initial_balance_provider
+        self._live_order_provider = live_order_provider
 
     def detect(self, ticker_symbol: str, commit_hash: str | None = None) -> DriftReport:
         request = self._backtest_service.build_request(
             ticker_symbol, source_type=BacktestDataSourceType.MARKET_DATA
         )
+        request = self._apply_live_initial_balance(request, ticker_symbol)
         trading_config = self._load_trading_config(commit_hash)
         if trading_config is not None:
             result = self._backtest_service.run(request, trading_config=trading_config)
         else:
             result = self._backtest_service.run(request)
-        live_fills = self._trading_journal.entries(ticker_symbol)
         snapshots = (
             result.portfolio_snapshots
             if isinstance(getattr(result, "portfolio_snapshots", None), list)
             else []
         )
+        live_fills = self._resolve_live_fills(ticker_symbol, snapshots)
         raw_initial = getattr(result, "initial_balance", None)
         initial_balance = (
             Decimal(str(raw_initial))
@@ -113,6 +118,40 @@ class BacktestDriftDetector:
             portfolio_snapshots=snapshots,
             initial_balance=initial_balance,
         )
+
+    def _apply_live_initial_balance(
+            self,
+            request: BacktestRequest,
+            ticker_symbol: str,
+    ) -> BacktestRequest:
+        if self._initial_balance_provider is None or not isinstance(request, BacktestRequest):
+            return request
+        try:
+            live_balance = self._initial_balance_provider(ticker_symbol)
+        except Exception:  # pylint: disable=broad-except
+            return request
+        if live_balance is not None and live_balance > Decimal("0"):
+            return replace(request, initial_balance=live_balance)
+        return request
+
+    def _resolve_live_fills(
+            self,
+            ticker_symbol: str,
+            snapshots: Sequence[PortfolioSnapshot],
+    ) -> list[Order]:
+        if self._live_order_provider is not None and snapshots:
+            start_dt = self._snapshot_timestamp_to_datetime(snapshots[0].timestamp)
+            end_dt = self._snapshot_timestamp_to_datetime(snapshots[-1].timestamp)
+            try:
+                return self._live_order_provider(ticker_symbol, start_dt, end_dt)
+            except Exception:  # pylint: disable=broad-except
+                pass
+        return self._trading_journal.entries(ticker_symbol)
+
+    @staticmethod
+    def _snapshot_timestamp_to_datetime(timestamp: int | float) -> datetime:
+        seconds = timestamp / 1000.0 if timestamp >= EPOCH_MS_THRESHOLD else float(timestamp)
+        return datetime.fromtimestamp(seconds, tz=timezone.utc)
 
     def _load_trading_config(self, commit_hash: str | None) -> TradingConfig | None:
         if self._vcs_service is None:

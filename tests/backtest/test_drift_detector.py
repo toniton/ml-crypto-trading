@@ -179,3 +179,69 @@ class TestBacktestDriftDetector:
         detector.detect("BTC_USD")
 
         vcs.checkout.assert_called_once_with("refs/heads/main")
+
+    def test_detect_seeds_initial_balance_from_provider(self):
+        from api.interfaces.backtest_request import BacktestRequest
+
+        service = Mock()
+        service.build_request.return_value = BacktestRequest(
+            ticker_symbol="CRO_USD",
+            initial_balance=Decimal("10000"),
+        )
+        result = Mock()
+        result.fills = []
+        result.portfolio_snapshots = []
+        result.initial_balance = Decimal("150")
+        service.run.return_value = result
+        journal = Mock()
+        journal.entries.return_value = []
+
+        detector = BacktestDriftDetector(
+            service,
+            journal,
+            initial_balance_provider=lambda symbol: Decimal("150") if symbol == "CRO_USD" else None,
+        )
+        detector.detect("CRO_USD")
+
+        called_request = service.run.call_args.args[0]
+        assert called_request.initial_balance == Decimal("150")
+
+    def test_detect_uses_live_order_provider_over_replay_window(self):
+        from datetime import datetime, timezone
+
+        service = Mock()
+        service.build_request.return_value = Mock()
+        snap_start = Mock(timestamp=1_700_000_000_000, equity=Decimal("100"))
+        snap_end = Mock(timestamp=1_700_003_600_000, equity=Decimal("100"))
+        result = Mock()
+        result.fills = []
+        result.portfolio_snapshots = [snap_start, snap_end]
+        result.initial_balance = Decimal("100")
+        service.run.return_value = result
+
+        journal = Mock()
+        journal.entries.return_value = []
+        persisted_order = Mock(
+            uuid="ord-1",
+            quantity=Decimal("26"),
+            fill_price=Decimal("0.0391"),
+            price=Decimal("0.0391"),
+            fees=Decimal("0.001"),
+        )
+        live_provider = Mock(return_value=[persisted_order])
+
+        detector = BacktestDriftDetector(
+            service,
+            journal,
+            live_order_provider=live_provider,
+        )
+        report = detector.detect("CRO_USD")
+
+        live_provider.assert_called_once_with(
+            "CRO_USD",
+            datetime.fromtimestamp(1_700_000_000.0, tz=timezone.utc),
+            datetime.fromtimestamp(1_700_003_600.0, tz=timezone.utc),
+        )
+        assert report.live_fill_count == 1
+        assert report.live_quantity == Decimal("26")
+        journal.entries.assert_not_called()
