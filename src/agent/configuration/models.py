@@ -86,8 +86,19 @@ class StrategyCard(BaseModel):
     action: str = Field(description="Vote direction: BUY or SELL.")
     kind: str = Field(description="Implementation type: STATIC or DYNAMIC.")
     enabled: Optional[bool] = Field(default=None, description="Active flag, or None when unset.")
+    weight: Optional[float] = Field(default=None, description="Base consensus weight for the strategy.")
     expression: Optional[str] = Field(default=None, description="DYNAMIC strategy expression.")
     class_name: Optional[str] = Field(default=None, description="STATIC strategy class name.")
+    schedule_timezone: Optional[str] = Field(default=None, description="IANA timezone for the strategy schedule.")
+    schedule_windows: Optional[list[Any]] = Field(default=None, description="Weekly active trading windows.")
+    allowed_regimes: Optional[list[str]] = Field(
+        default=None,
+        description="Hard gate restricting this strategy to specific market regimes.",
+    )
+    regime_weights: Optional[dict[str, float]] = Field(
+        default=None,
+        description="Per-regime weight overrides for this strategy.",
+    )
 
 
 class SignalWindow(BaseModel):
@@ -149,7 +160,12 @@ class ConfigurationPresentation(BaseModel):
                 lines.append(block.content)
             elif isinstance(block, ConfigurationDiffBlock):
                 for change in block.changes:
-                    lines.append(f"- {change.path}: {change.old_value!r} -> {change.new_value!r}")
+                    if change.operation == "add":
+                        lines.append(f"+ {change.path}: {change.new_value!r}")
+                    elif change.operation == "remove":
+                        lines.append(f"- {change.path} (removed)")
+                    else:
+                        lines.append(f"- {change.path}: {change.old_value!r} -> {change.new_value!r}")
                     lines.append(f"    reason: {change.reason}")
             elif isinstance(block, ApprovalBlock):
                 lines.append(f"Actions: {', '.join(action.label for action in block.actions)}")
