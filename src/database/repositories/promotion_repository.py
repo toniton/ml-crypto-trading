@@ -4,6 +4,7 @@ import abc
 from typing import Any, Optional
 
 from src.database.dao.promotion_audit_event_dao import PromotionAuditEventDao
+from src.database.dao.promotion_policy_dao import PromotionPolicyDao
 from src.database.dao.promotion_record_dao import PromotionRecordDao
 from src.database.dao.simulated_run_dao import SimulatedRunDao
 from src.database.dao.simulation_report_dao import SimulationReportDao
@@ -140,4 +141,15 @@ class PromotionAuditRepository(BaseRepository[PromotionAuditEventDao]):
             limit: int = 50,
             offset: int = 0,
     ) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+
+class PromotionPolicyRepository(BaseRepository[PromotionPolicyDao]):
+
+    @abc.abstractmethod
+    def get_policy(self, policy_id: str = "default") -> Optional[dict[str, Any]]:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    def save_policy(self, policy_data: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError
