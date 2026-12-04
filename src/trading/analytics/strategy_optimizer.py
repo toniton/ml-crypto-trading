@@ -12,9 +12,12 @@ from api.interfaces.trade import Trade
 from api.interfaces.walk_forward import WalkForwardRunSpec, WalkForwardSummary
 from src.core.weekday import Weekday
 from src.trading.analytics.trade_attribution_service import TradeAttributionService
+from src.trading.regimes.market_regime import MarketRegime
 from src.trading.strategies.models.strategy_schedule import TradingWindow
 from src.vcs.domain.diff import ConfigChange, ConfigurationProposal
 from src.walk_forward.runner.walk_forward_runner import WalkForwardRunner
+
+MIN_TRADES_PER_REGIME = 5
 
 
 @dataclass(frozen=True)
@@ -519,6 +522,81 @@ class StrategyOptimizer:
             if cal.recommended_weight != cal.current_weight
         ]
 
+    @classmethod
+    def _build_regime_changes(
+            cls,
+            ticker_symbol: str,
+            strategies_config: list[dict[str, Any]],
+            trades: list[Trade],
+            min_trades_per_regime: int = MIN_TRADES_PER_REGIME,
+    ) -> list[ConfigChange]:
+        if not trades or not strategies_config:
+            return []
+
+        valid_regimes = {r.value for r in MarketRegime if r is not MarketRegime.UNKNOWN}
+        by_strategy_regime = TradeAttributionService.attribute_strategy_by_regime(trades)
+        changes: list[ConfigChange] = []
+
+        for strat in strategies_config:
+            sname = strat.get("name")
+            if not sname or sname not in by_strategy_regime:
+                continue
+
+            base_weight = float(strat.get("weight", 1.0))
+            regime_metrics = by_strategy_regime[sname]
+            proposed_weights: dict[str, float] = {}
+            profitable_regimes: list[str] = []
+            losing_regimes: list[str] = []
+            rationales: list[str] = []
+
+            for regime_name, metrics in sorted(regime_metrics.items()):
+                if regime_name not in valid_regimes or metrics.total_trades < min_trades_per_regime:
+                    continue
+                if metrics.net_pnl > Decimal(0) and metrics.win_rate_pct >= 50.0:
+                    profitable_regimes.append(regime_name)
+                    proposed_weights[regime_name] = min(10.0, round(base_weight * 1.25, 2))
+                    rationales.append(
+                        f"{regime_name}: +{metrics.net_pnl:.2f} PnL, {metrics.win_rate_pct:.0f}% WR (n={metrics.total_trades})"
+                    )
+                elif metrics.net_pnl < Decimal(0) and metrics.win_rate_pct < 40.0:
+                    losing_regimes.append(regime_name)
+                    proposed_weights[regime_name] = 0.0
+                    rationales.append(
+                        f"{regime_name}: {metrics.net_pnl:.2f} PnL, {metrics.win_rate_pct:.0f}% WR (n={metrics.total_trades}) -> disable"
+                    )
+                elif metrics.net_pnl < Decimal(0):
+                    proposed_weights[regime_name] = max(0.1, round(base_weight * 0.5, 2))
+                    rationales.append(
+                        f"{regime_name}: {metrics.net_pnl:.2f} PnL (n={metrics.total_trades}) -> dampen"
+                    )
+
+            if proposed_weights and proposed_weights != strat.get("regime_weights"):
+                changes.append(
+                    ConfigChange(
+                        path=f"assets.{ticker_symbol}.strategies.{sname}.regime_weights",
+                        old_value=strat.get("regime_weights"),
+                        new_value=proposed_weights,
+                        reason="Regime attribution calibration: " + "; ".join(rationales),
+                    )
+                )
+
+            if profitable_regimes and losing_regimes:
+                allowed = sorted(profitable_regimes)
+                if allowed != strat.get("allowed_regimes"):
+                    changes.append(
+                        ConfigChange(
+                            path=f"assets.{ticker_symbol}.strategies.{sname}.allowed_regimes",
+                            old_value=strat.get("allowed_regimes"),
+                            new_value=allowed,
+                            reason=(
+                                f"Restrict {sname} to profitable regimes ({', '.join(allowed)}) and "
+                                f"exclude losing regimes ({', '.join(sorted(losing_regimes))})."
+                            ),
+                        )
+                    )
+
+        return changes
+
     @staticmethod
     def _build_proposal_narrative(
             ticker_symbol: str,
@@ -674,6 +752,13 @@ class StrategyOptimizer:
             train_ratio=train_ratio,
         )
         changes = cls._build_weight_changes(ticker_symbol, calibrations)
+        changes.extend(
+            cls._build_regime_changes(
+                ticker_symbol,
+                strategies_config,
+                in_sample,
+            )
+        )
         changes.extend(
             cls._build_schedule_changes(
                 ticker_symbol,
