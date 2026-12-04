@@ -63,6 +63,14 @@ class StrategyConfig(BaseModel):
         description="Weekly trading schedule and timezone.",
         json_schema_extra={"mutable": True},
     )
+    regime_weights: Optional[dict[MarketRegime, float]] = Field(
+        default=None,
+        description=(
+            "Optional per-regime weight overrides (0.0 to 10.0). "
+            "Unlisted regimes fall back to base weight."
+        ),
+        json_schema_extra={"mutable": True},
+    )
     allowed_regimes: Optional[list[MarketRegime]] = Field(
         default=None,
         description=(
@@ -99,6 +107,34 @@ class StrategyConfig(BaseModel):
     def _parse_weight(cls, value: Any) -> Any:
         if isinstance(value, str):
             return float(value.replace(",", ".").strip())
+        return value
+
+
+    @field_validator("regime_weights", mode="before")
+    @classmethod
+    def _parse_regime_weights(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        parsed: dict[Any, Any] = {}
+        for key, weight_val in value.items():
+            if isinstance(weight_val, str):
+                parsed[key] = float(weight_val.replace(",", ".").strip())
+            else:
+                parsed[key] = weight_val
+        return parsed
+
+    @field_validator("regime_weights")
+    @classmethod
+    def _validate_regime_weight_bounds(
+            cls, value: Optional[dict[MarketRegime, float]]
+    ) -> Optional[dict[MarketRegime, float]]:
+        if value is None:
+            return None
+        for regime, weight_val in value.items():
+            if weight_val < 0.0 or weight_val > 10.0:
+                raise ValueError(
+                    f"Regime weight for '{regime.value}' must be between 0.0 and 10.0, got {weight_val}"
+                )
         return value
 
     @model_validator(mode="after")

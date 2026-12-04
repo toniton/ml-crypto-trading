@@ -19,6 +19,7 @@ class ExpressionStrategy(RuleBasedTradingStrategy, ApplicationLoggingMixin):
             schedule=config.schedule,
             enabled=config.enabled,
             allowed_regimes=config.allowed_regimes,
+            regime_weights=config.regime_weights,
         )
         self.config = config
         self.action = config.action
@@ -36,9 +37,24 @@ class ExpressionStrategy(RuleBasedTradingStrategy, ApplicationLoggingMixin):
             market_data: MarketData,
             candles: list[Candle],
     ):
-        if trade_action != self.action:
-            return False
+        vote, _ = self.evaluate_with_reason(
+            trade_action, ticker_symbol, trading_context, market_data, candles
+        )
+        return vote
 
-        context = TradingExpressionFactory.create_strategy_context(trading_context, market_data, candles)
-        result = self._parser.parse(context)
-        return bool(result)
+    def evaluate_with_reason(
+            self,
+            trade_action: TradeAction,
+            ticker_symbol: str,
+            trading_context: TradingContext,
+            market_data: MarketData,
+            candles: list[Candle],
+    ) -> tuple[bool, str | None]:
+        """Evaluate expression strategy and return the failing condition when False."""
+        if trade_action != self.action:
+            return False, "Action mismatch"
+
+        context = TradingExpressionFactory.create_strategy_context(
+            trading_context, market_data, candles
+        )
+        return self._parser.evaluate_with_reason(context)

@@ -82,9 +82,6 @@ class StrategyResolver:
                 raise ValueError(
                     f"Dynamic strategy '{entry.name}' for asset {asset.ticker_symbol} has no action"
                 )
-        allowed_regimes = entry.allowed_regimes
-        if allowed_regimes is None and predefined is not None:
-            allowed_regimes = predefined.allowed_regimes
         strategy = ExpressionStrategy(
             StrategyConfig(
                 name=entry.name,
@@ -94,7 +91,8 @@ class StrategyResolver:
                 weight=entry.weight,
                 schedule=entry.schedule,
                 enabled=entry.enabled,
-                allowed_regimes=allowed_regimes,
+                allowed_regimes=entry.allowed_regimes,
+                regime_weights=entry.regime_weights,
             )
         )
         cls._bind_to_asset(strategy, asset)
@@ -114,7 +112,10 @@ class StrategyResolver:
         strategy.schedule = entry.schedule
         strategy.enabled = entry.enabled
         strategy.allowed_regimes = (
-            frozenset(entry.allowed_regimes) if entry.allowed_regimes else None
+            list(entry.allowed_regimes) if entry.allowed_regimes is not None else None
+        )
+        strategy.regime_weights = (
+            dict(entry.regime_weights) if entry.regime_weights is not None else None
         )
         if entry.action is not None and entry.action != strategy.action:
             raise ValueError(
