@@ -48,13 +48,7 @@ class PboCalculator:
         block_size = usable_len // blocks
         block_arrays = trimmed.reshape(blocks, block_size, n_trials)
 
-        all_combos = list(itertools.combinations(range(blocks), blocks // 2))
-        if len(all_combos) > self._max_splits:
-            rng = np.random.default_rng(self._seed)
-            chosen_idx = rng.choice(len(all_combos), size=self._max_splits, replace=False)
-            combos = [all_combos[int(i)] for i in sorted(chosen_idx)]
-        else:
-            combos = all_combos
+        combos = self._sample_splits(blocks)
 
         all_block_set = set(range(blocks))
         logits: list[float] = []
@@ -93,6 +87,18 @@ class PboCalculator:
             note=f"Evaluated {len(combos)} CSCV splits across {blocks} blocks and {n_trials} trials.",
         )
 
+    def _sample_splits(self, blocks: int) -> list[tuple[int, ...]]:
+        """Return up to max_splits half-block combinations without materializing C(blocks, blocks/2)."""
+        half = blocks // 2
+        if math.comb(blocks, half) <= self._max_splits:
+            return list(itertools.combinations(range(blocks), half))
+        rng = np.random.default_rng(self._seed)
+        sampled: set[tuple[int, ...]] = set()
+        while len(sampled) < self._max_splits:
+            combo = tuple(sorted(int(i) for i in rng.choice(blocks, size=half, replace=False)))
+            sampled.add(combo)
+        return sorted(sampled)
+
     @staticmethod
     def _column_sharpes(data: np.ndarray) -> np.ndarray:
         means = np.mean(data, axis=0)
@@ -102,9 +108,16 @@ class PboCalculator:
     @staticmethod
     def _rank_percentiles(values: np.ndarray) -> np.ndarray:
         order = np.argsort(values)
+        sorted_values = values[order]
         ranks = np.empty_like(order, dtype=np.float64)
-        ranks[order] = np.arange(1, values.size + 1, dtype=np.float64)
-        return ranks / float(values.size + 1)
+        start = 0
+        while start < values.size:
+            end = start + 1
+            while end < values.size and sorted_values[end] == sorted_values[start]:
+                end += 1
+            ranks[order[start:end]] = ((start + 1 + end) / 2.0) / float(values.size + 1)
+            start = end
+        return ranks
 
     @staticmethod
     def _spearman_rank_corr(x: np.ndarray, y: np.ndarray) -> float:

@@ -46,7 +46,7 @@ class PlaceboTestRunner:
         if market_returns is not None and positions is not None:
             mkt = np.asarray(market_returns, dtype=np.float64)
             pos = np.asarray(positions, dtype=np.float64)
-            if mkt.size == pos.size == n and mkt.size >= 8:
+            if mkt.size == pos.size == n and mkt.size >= 8 and np.all(np.isfinite(mkt)) and np.all(np.isfinite(pos)):
                 placebo_sharpes = self._circular_shift_placebos(mkt, pos, rng, ann)
                 method = "circular signal-shift"
             else:
