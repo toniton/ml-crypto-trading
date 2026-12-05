@@ -10,10 +10,9 @@ import pytest
 from api.interfaces.backtest_request import ExecutionConfiguration
 from api.interfaces.research import (
     DriftCategory,
-    StatisticalValidationReport,
     StrategyResearchReport,
 )
-from api.interfaces.scorecard import LifecycleProgress, StageMetrics
+from api.interfaces.scorecard import StrategyScorecardResponse
 from api.interfaces.trade import Trade
 from src.backtest.analysis.drift_classifier import DriftClassifier
 from src.backtest.analysis.drift_detector import DriftReport
@@ -43,7 +42,6 @@ from src.research.validation.statistical_validation_service import (
     StatisticalValidationService,
 )
 from src.server.services.research_report_service import ResearchReportService
-from src.server.services.strategy_scorecard_service import StrategyScorecardService
 from src.vcs.application.service import VCSService
 
 
@@ -393,7 +391,7 @@ class TestDriftClassifierAndTool:
             },
         ]
         trade_repo = MagicMock()
-        trade_repo.get_by_ticker_symbol.return_value = [
+        trade_repo.get_recent_by_ticker_symbol.return_value = [
             _make_trade(i, gross_pnl=10.0, slippage=2.0, regime="RANGING") for i in range(4)
         ]
         db_manager = self._mock_db_manager(bt_repo, exp_repo, trade_repo)
@@ -422,7 +420,10 @@ class TestDriftClassifierAndTool:
         report = service.build_report("BTC_USD")
 
         exp_repo.list_experiments.assert_called_once_with(limit=ResearchReportService.SESSION_SCAN_LIMIT)
-        trade_repo.get_by_ticker_symbol.assert_called_once_with("BTC_USD")
+        trade_repo.get_recent_by_ticker_symbol.assert_called_once_with(
+            "BTC_USD",
+            limit=ResearchReportService.LIVE_TRADE_LIMIT,
+        )
         drift_fn.assert_called_once_with("BTC_USD", commit_hash="running_def5678")
         assert report.drift_classification is not None
         categories = set(report.drift_classification.categories)
@@ -434,7 +435,7 @@ class TestDriftClassifierAndTool:
         exp_repo = MagicMock()
         exp_repo.get_experiment.return_value = None
         trade_repo = MagicMock()
-        trade_repo.get_by_ticker_symbol.return_value = []
+        trade_repo.get_recent_by_ticker_symbol.return_value = []
         db_manager = self._mock_db_manager(bt_repo, exp_repo, trade_repo)
 
         service = ResearchReportService(db_manager=db_manager)
@@ -443,48 +444,61 @@ class TestDriftClassifierAndTool:
         assert report.statistical_validation.status == "UNAVAILABLE"
         bt_repo.list_sessions.assert_not_called()
 
-    def test_scorecard_and_tool_factory_wire_research_report(self) -> None:
-        expected_report = StrategyResearchReport(
-            ticker_symbol="BTC_USD",
-            statistical_validation=StatisticalValidationReport(
-                ticker_symbol="BTC_USD",
-                status="SUFFICIENT",
-            ),
-            assessment="ok",
+    def test_research_report_service_rejects_mismatched_ticker_on_explicit_experiment(self) -> None:
+        eth_result = BacktestResult(
+            session_id="sess_eth",
+            ticker_symbol="ETH_USD",
+            initial_balance=Decimal("10000"),
+            final_balance=Decimal("10200"),
+            final_equity=Decimal("10200"),
+            execution=ExecutionConfiguration(),
+            trades=[_make_trade(i, gross_pnl=10.0) for i in range(6)],
         )
+        bt_repo = MagicMock()
+        bt_repo.get_result.return_value = eth_result
+        exp_repo = MagicMock()
+        exp_repo.get_experiment.return_value = {
+            "ticker_symbol": "ETH_USD",
+            "status": "COMPLETED",
+            "run_bindings": [{"backtest_session_id": "sess_eth"}],
+        }
+        trade_repo = MagicMock()
+        trade_repo.get_recent_by_ticker_symbol.return_value = []
+        db_manager = self._mock_db_manager(bt_repo, exp_repo, trade_repo)
+
+        service = ResearchReportService(db_manager=db_manager)
+        report = service.build_report("BTC_USD", experiment_id="exp_eth_only")
+
+        assert report.statistical_validation.status == "UNAVAILABLE"
+        bt_repo.list_sessions.assert_not_called()
+
+    def test_drift_classifier_classifies_quantity_only_replay_drift(self) -> None:
+        drift = DriftReport(
+            ticker_symbol="BTC_USD",
+            simulated_fill_count=5,
+            live_fill_count=5,
+            simulated_quantity=Decimal("5.0"),
+            live_quantity=Decimal("5.25"),
+            simulated_average_price=Decimal("100.0"),
+            live_average_price=Decimal("100.0"),
+            fill_count_drift=0,
+            quantity_drift=Decimal("0.25"),
+            price_drift=Decimal("0"),
+            drifted=True,
+        )
+        classified = DriftClassifier.classify(drift_report=drift)
+
+        assert classified.drifted is True
+        assert DriftCategory.SIGNAL_DRIFT in classified.categories
+        signal_finding = next(
+            f for f in classified.findings if f.category == DriftCategory.SIGNAL_DRIFT
+        )
+        assert signal_finding.metric_value == pytest.approx(5.25)
+        assert signal_finding.expected_value == pytest.approx(5.0)
+
+    def test_scorecard_response_excludes_research_report_and_tool_factory_wires_tool(self) -> None:
+        schema_props = StrategyScorecardResponse.model_json_schema()["properties"]
+        assert "research_report" not in schema_props
         mock_report_service = MagicMock(spec=ResearchReportService)
-        mock_report_service.build_report.return_value = expected_report
-
-        drift_service = MagicMock()
-        drift_service.get_snapshot.return_value = None
-
-        scorecard_service = StrategyScorecardService(
-            db_manager=MagicMock(spec=DatabaseManager),
-            vcs_service=MagicMock(spec=VCSService),
-            walk_forward_service=MagicMock(),
-            simulation_orchestrator=MagicMock(),
-            simulation_report_service=MagicMock(),
-            experiment_service=MagicMock(),
-            asset_performance_service=MagicMock(),
-            drift_service=drift_service,
-            research_report_service=mock_report_service,
-        )
-        stage = StageMetrics(stage="backtest", label="Backtest")
-        scorecard_service._resolve_commit = MagicMock(return_value=("abc1234", "msg"))  # pylint: disable=protected-access
-        scorecard_service._load_backtest_stage = MagicMock(return_value=stage)  # pylint: disable=protected-access
-        scorecard_service._load_walk_forward_stages = MagicMock(return_value=(stage, stage, []))  # pylint: disable=protected-access
-        scorecard_service._load_simulation_stage = MagicMock(return_value=(stage, None, None))  # pylint: disable=protected-access
-        scorecard_service._load_live_stage = MagicMock(return_value=(stage, []))  # pylint: disable=protected-access
-        scorecard_service._load_experiment_gate = MagicMock(return_value=("exp_1", None))  # pylint: disable=protected-access
-        scorecard_service._build_lifecycle_progress = MagicMock(return_value=LifecycleProgress())  # pylint: disable=protected-access
-        scorecard = scorecard_service.get_scorecard("BTC_USD")
-        assert scorecard.research_report == expected_report
-        mock_report_service.build_report.assert_called_once_with(
-            ticker_symbol="BTC_USD",
-            experiment_id="exp_1",
-            commit_hash="abc1234",
-        )
-
-        # Verify ToolFactory.build_research_tools constructs get_research_report.
         research_tools = ToolFactory.build_research_tools(mock_report_service)
         assert "get_research_report" in research_tools

@@ -389,6 +389,7 @@ class Application(ApplicationLoggingMixin):
             db_manager=self._db_manager,
             activity_tracker=self._activity_tracker,
             retention_manager=self._retention_manager,
+            drift_detector=self._drift_detector,
         )
         self._llm_manager = LlmRuntimeManager(
             llm_config=self._llm_config,

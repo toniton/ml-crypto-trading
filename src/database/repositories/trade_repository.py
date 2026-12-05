@@ -15,6 +15,10 @@ class TradeRepository(BaseRepository[Trade]):
         raise NotImplementedError()
 
     @abc.abstractmethod
+    def get_recent_by_ticker_symbol(self, ticker_symbol: str, limit: int) -> list[Trade]:
+        raise NotImplementedError()
+
+    @abc.abstractmethod
     def get_by_exit_range(
             self, ticker_symbol: Optional[str], start: datetime, end: datetime
     ) -> list[Trade]:

@@ -145,7 +145,7 @@ class ResearchReportService(ApplicationLoggingMixin):
         avg_volatility: float = 0.015,
     ) -> CapitalCapacityReport:
         """Run a custom capital-sensitivity ladder against the latest completed backtest."""
-        primary_result, _, _, _ = self._load_backtest_evidence(ticker_symbol, experiment_id=None)
+        primary_result, _, _, _ = self._load_backtest_evidence(ticker_symbol, None)
         if primary_result is None:
             return CapitalCapacityReport(
                 ticker_symbol=ticker_symbol,
@@ -200,7 +200,7 @@ class ResearchReportService(ApplicationLoggingMixin):
             else:
                 exps = [
                     e for e in exp_repo.list_experiments(limit=self.SESSION_SCAN_LIMIT)
-                    if e.get("ticker_symbol") == ticker_symbol
+                    if self._tickers_match(e.get("ticker_symbol"), ticker_symbol)
                 ]
                 exp = next((e for e in exps if e.get("status") == "COMPLETED"), None)
 
@@ -212,7 +212,7 @@ class ResearchReportService(ApplicationLoggingMixin):
                     sid = binding.get("backtest_session_id")
                     if sid:
                         res = bt_repo.get_result(sid)
-                        if res is not None:
+                        if res is not None and self._tickers_match(res.ticker_symbol, ticker_symbol):
                             candidate_results.append(res)
 
             if not candidate_results and not experiment_id:
@@ -220,7 +220,7 @@ class ResearchReportService(ApplicationLoggingMixin):
                 for session in sessions:
                     if (
                         session.status == ExecutionStatus.COMPLETED
-                        and session.ticker_symbol == ticker_symbol
+                        and self._tickers_match(session.ticker_symbol, ticker_symbol)
                     ):
                         res = bt_repo.get_result(session.id)
                         if res is not None:
@@ -235,12 +235,26 @@ class ResearchReportService(ApplicationLoggingMixin):
         trial_matrix = self._build_trial_matrix(candidate_results)
         return primary, trial_matrix, max(raw_trials, len(candidate_results)), validated_commit
 
+    @staticmethod
+    def _normalize_ticker(symbol: str) -> str:
+        return symbol.strip().replace("/", "_").replace("-", "_").upper()
+
+    @classmethod
+    def _tickers_match(cls, candidate: Optional[str], target: str) -> bool:
+        if not candidate:
+            return False
+        return cls._normalize_ticker(candidate) == cls._normalize_ticker(target)
+
     def _load_live_trades(self, ticker_symbol: str) -> list:
         try:
             with self._db_manager.get_unit_of_work() as uow:
                 trade_repo = uow.get_repository(PostgresTradeRepository)
-                trades = list(trade_repo.get_by_ticker_symbol(ticker_symbol))
-                return trades[-self.LIVE_TRADE_LIMIT:]
+                return list(
+                    trade_repo.get_recent_by_ticker_symbol(
+                        ticker_symbol,
+                        limit=self.LIVE_TRADE_LIMIT,
+                    )
+                )
         except Exception as exc:  # pylint: disable=broad-except
             self.app_logger.debug(
                 "Could not load live trades for %s research report: %s",

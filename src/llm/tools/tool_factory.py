@@ -259,7 +259,20 @@ class ToolFactory:
             experiment_service: Optional[ExperimentApplicationService] = None,
             retention_manager: Optional[RetentionManager] = None,
             research_report_service: Optional[ResearchReportService] = None,
+            drift_detector: Optional[BacktestDriftDetector] = None,
     ) -> Dict[str, BaseTool]:
+        effective_drift_detector = drift_detector
+        if (
+            effective_drift_detector is None
+            and backtest_service is not None
+            and trading_journal is not None
+        ):
+            effective_drift_detector = BacktestDriftDetector(
+                backtest_service,
+                trading_journal,
+                vcs_service=vcs,
+            )
+
         tools = cls.build_core_trading_tools(
             managers=managers,
             assets=assets,
@@ -276,6 +289,11 @@ class ToolFactory:
             tools.update(cls.build_attribution_tools(db_manager, managers.session_manager, config_svc))
             report_svc = research_report_service or ResearchReportService(
                 db_manager=db_manager,
+                drift_detect_fn=(
+                    effective_drift_detector.detect
+                    if effective_drift_detector is not None
+                    else None
+                ),
                 vcs_service=vcs,
             )
             tools.update(cls.build_research_tools(report_svc))
@@ -294,17 +312,12 @@ class ToolFactory:
                 )
             )
         if experiment_service is not None:
-            drift_det = (
-                BacktestDriftDetector(backtest_service, trading_journal)
-                if backtest_service is not None and trading_journal is not None
-                else None
-            )
             tools.update(
                 cls.build_experiment_tools(
                     experiment_service=experiment_service,
                     health_monitor=managers.health_monitor,
                     activity_tracker=activity_tracker,
-                    drift_detector=drift_det,
+                    drift_detector=effective_drift_detector,
                 )
             )
         if retention_manager is not None:

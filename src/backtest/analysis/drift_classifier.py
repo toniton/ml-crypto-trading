@@ -71,16 +71,35 @@ class DriftClassifier:
     @classmethod
     def _check_replay_drift(cls, findings: list[DriftFinding], report: DriftReport) -> None:
         if report.fill_count_drift != 0:
+            qty_suffix = (
+                f", quantity drift={report.quantity_drift}"
+                if report.quantity_drift != 0
+                else ""
+            )
             findings.append(
                 DriftFinding(
                     category=DriftCategory.SIGNAL_DRIFT,
                     severity="WARNING",
                     summary=(
                         f"Fill count diverged by {report.fill_count_drift:+d} "
-                        f"(live={report.live_fill_count}, simulated={report.simulated_fill_count})."
+                        f"(live={report.live_fill_count}, "
+                        f"simulated={report.simulated_fill_count}){qty_suffix}."
                     ),
                     metric_value=float(report.live_fill_count),
                     expected_value=float(report.simulated_fill_count),
+                )
+            )
+        elif report.quantity_drift != 0:
+            findings.append(
+                DriftFinding(
+                    category=DriftCategory.SIGNAL_DRIFT,
+                    severity="WARNING",
+                    summary=(
+                        f"Replay quantity diverged by {report.quantity_drift} "
+                        f"(live={report.live_quantity}, simulated={report.simulated_quantity})."
+                    ),
+                    metric_value=float(report.live_quantity),
+                    expected_value=float(report.simulated_quantity),
                 )
             )
 

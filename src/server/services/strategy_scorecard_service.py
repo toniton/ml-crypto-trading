@@ -40,7 +40,6 @@ from src.server.services.drift_application_service import (
 from src.server.services.experiment_application_service import (
     ExperimentApplicationService,
 )
-from src.server.services.research_report_service import ResearchReportService
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
 from src.server.services.walk_forward_application_service import (
@@ -112,7 +111,6 @@ class StrategyScorecardService:
             asset_performance_service: AssetPerformanceService,
             drift_service: DriftApplicationService,
             configuration_service: Optional[ConfigurationService] = None,
-            research_report_service: Optional[ResearchReportService] = None,
             venue: str = "default",
     ) -> None:
         self._db_manager = db_manager
@@ -124,7 +122,6 @@ class StrategyScorecardService:
         self._asset_performance_service = asset_performance_service
         self._drift_service = drift_service
         self._configuration_service = configuration_service
-        self._research_report_service = research_report_service
         self._venue = venue
         self._fallback_snapshots: dict[str, ScorecardSnapshotRecord] = {}
 
@@ -190,17 +187,6 @@ class StrategyScorecardService:
             active_simulation_id=active_sim_id,
         )
 
-        research_report = None
-        if self._research_report_service is not None:
-            try:
-                research_report = self._research_report_service.build_report(
-                    ticker_symbol=symbol,
-                    experiment_id=active_experiment_id,
-                    commit_hash=strict_commit or resolved_commit,
-                )
-            except Exception:  # pylint: disable=broad-except
-                research_report = None
-
         return StrategyScorecardResponse(
             symbol=symbol,
             venue=self._venue,
@@ -214,7 +200,6 @@ class StrategyScorecardService:
             regimes=regimes,
             attribution=attribution,
             latest_drift=latest_drift,
-            research_report=research_report,
         )
 
     def save_snapshot(

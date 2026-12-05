@@ -580,7 +580,6 @@ class ChatApp:
             asset_performance_service=asset_performance_service,
             drift_service=drift_service,
             configuration_service=configuration_service,
-            research_report_service=research_report_service,
         )
         app.state.drift_service = drift_service
         app.state.scorecard_service = scorecard_service
