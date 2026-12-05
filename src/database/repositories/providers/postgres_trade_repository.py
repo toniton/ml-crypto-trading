@@ -87,20 +87,40 @@ class PostgresTradeRepository(TradeRepository):
         )
         self.database_session.execute(upsert_statement)
 
-    def get_by_ticker_symbol(self, ticker_symbol: str) -> list[Trade]:
-        symbols = {
+    @staticmethod
+    def _ticker_symbol_variants(ticker_symbol: str) -> list[str]:
+        return list({
             ticker_symbol,
             ticker_symbol.replace("_", "/"),
             ticker_symbol.replace("/", "_"),
             ticker_symbol.replace("-", "_"),
             ticker_symbol.replace("_", "-"),
-        }
+        })
+
+    def get_by_ticker_symbol(self, ticker_symbol: str) -> list[Trade]:
+        symbols = self._ticker_symbol_variants(ticker_symbol)
         query = self.database_session.query(TradeDao).filter(
-            TradeDao.ticker_symbol.in_(list(symbols))
+            TradeDao.ticker_symbol.in_(symbols)
         ).order_by(TradeDao.exit_timestamp.asc())
         return [
             TradeDBVSEntityMapper.map_to_entity(cast(TradeDao, row))
             for row in query.all()
+        ]
+
+    def get_recent_by_ticker_symbol(self, ticker_symbol: str, limit: int) -> list[Trade]:
+        if limit <= 0:
+            return []
+        symbols = self._ticker_symbol_variants(ticker_symbol)
+        rows = (
+            self.database_session.query(TradeDao)
+            .filter(TradeDao.ticker_symbol.in_(symbols))
+            .order_by(TradeDao.exit_timestamp.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            TradeDBVSEntityMapper.map_to_entity(cast(TradeDao, row))
+            for row in reversed(rows)
         ]
 
     def get_by_exit_range(
@@ -111,14 +131,8 @@ class PostgresTradeRepository(TradeRepository):
             TradeDao.exit_timestamp < end,
         )
         if ticker_symbol:
-            symbols = {
-                ticker_symbol,
-                ticker_symbol.replace("_", "/"),
-                ticker_symbol.replace("/", "_"),
-                ticker_symbol.replace("-", "_"),
-                ticker_symbol.replace("_", "-"),
-            }
-            query = query.filter(TradeDao.ticker_symbol.in_(list(symbols)))
+            symbols = self._ticker_symbol_variants(ticker_symbol)
+            query = query.filter(TradeDao.ticker_symbol.in_(symbols))
 
         query = query.order_by(TradeDao.exit_timestamp.asc())
         return [

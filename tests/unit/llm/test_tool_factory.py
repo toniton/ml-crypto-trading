@@ -1,14 +1,29 @@
 import unittest
+from contextlib import contextmanager
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 from api.interfaces.asset import Asset
+from api.interfaces.backtest_request import ExecutionConfiguration
 from src.agent.backtest.backtest_service import BacktestService
 from src.agent.configuration.configuration_service import ConfigurationService
 from src.agent.oracle.oracle_service import OracleService
+from src.backtest.analysis.drift_detector import BacktestDriftDetector, DriftReport
+from src.backtest.domain.result import BacktestResult, PortfolioSnapshot
 from src.configuration.llm_config import LlmConfig, ToolConfig, ToolRegistryConfig
 from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.trading_journal import TradingJournal
+from src.database.repositories.providers.postgres_backtest_repository import (
+    PostgresBacktestRepository,
+)
+from src.database.repositories.providers.postgres_experiment_repository import (
+    PostgresExperimentRepository,
+)
+from src.database.repositories.providers.postgres_trade_repository import (
+    PostgresTradeRepository,
+)
 from src.exchange.managers.rest_manager import RestManager
+from src.llm.tools.research_report_tool import ResearchReportTool
 from src.llm.tools.tool_factory import ToolFactory
 from src.metrics.services.metric_service import MetricService
 from src.server.services.walk_forward_application_service import (
@@ -158,6 +173,7 @@ class TestToolFactory(unittest.TestCase):
         self.assertIn("exchange_read", tool_map)
         self.assertIn("portfolio_summary", tool_map)
         self.assertIn("trading_health", tool_map)
+        self.assertIn("get_research_report", tool_map)
 
         # Test filtering disabled tools
         config = LlmConfig.model_construct(
@@ -173,6 +189,107 @@ class TestToolFactory(unittest.TestCase):
             config,
         )
         self.assertEqual(len(enabled_tools), 1)
+
+    @staticmethod
+    def _create_research_db_manager() -> MagicMock:
+        snapshots = [
+            PortfolioSnapshot(
+                timestamp=1000 + i * 60,
+                cash=Decimal(str(10_000 + i * 25)),
+                positions={},
+                equity=Decimal(str(10_000 + i * 25)),
+            )
+            for i in range(8)
+        ]
+        bt_result = BacktestResult(
+            session_id="sess_btc",
+            ticker_symbol="BTC_USD",
+            initial_balance=Decimal("10000"),
+            final_balance=Decimal("10175"),
+            final_equity=Decimal("10175"),
+            execution=ExecutionConfiguration(),
+            portfolio_snapshots=snapshots,
+        )
+        bt_repo = MagicMock()
+        bt_repo.get_result.return_value = bt_result
+        exp_repo = MagicMock()
+        exp_repo.list_experiments.return_value = [
+            {
+                "ticker_symbol": "BTC_USD",
+                "status": "COMPLETED",
+                "base_commit_hash": "abc1234",
+                "run_bindings": [{"backtest_session_id": "sess_btc"}],
+            }
+        ]
+        trade_repo = MagicMock()
+        trade_repo.get_recent_by_ticker_symbol.return_value = []
+        repos = {
+            PostgresBacktestRepository: bt_repo,
+            PostgresExperimentRepository: exp_repo,
+            PostgresTradeRepository: trade_repo,
+        }
+        uow = MagicMock()
+        uow.get_repository.side_effect = repos.get
+
+        @contextmanager
+        def _uow_ctx():
+            yield uow
+
+        db_manager = MagicMock(spec=DatabaseManager)
+        db_manager.get_unit_of_work.side_effect = _uow_ctx
+        return db_manager
+
+    def test_build_tool_map_wires_drift_detector_into_research_report_tool(self):
+        managers = self._create_mock_managers()
+        mock_asset = MagicMock(spec=Asset)
+        db_manager = self._create_research_db_manager()
+        drift_detector = MagicMock(spec=BacktestDriftDetector)
+        drift_detector.detect.return_value = DriftReport(
+            ticker_symbol="BTC_USD",
+            simulated_fill_count=2,
+            live_fill_count=1,
+            simulated_quantity=Decimal("2"),
+            live_quantity=Decimal("1"),
+            simulated_average_price=Decimal("100"),
+            live_average_price=Decimal("100"),
+            fill_count_drift=-1,
+            quantity_drift=Decimal("-1"),
+            price_drift=Decimal("0"),
+            drifted=True,
+        )
+
+        tool_map = ToolFactory.build_tool_map(
+            managers=managers,
+            assets=[mock_asset],
+            trading_journal=MagicMock(spec=TradingJournal),
+            db_manager=db_manager,
+            drift_detector=drift_detector,
+        )
+
+        report_tool = tool_map["get_research_report"]
+        self.assertIsInstance(report_tool, ResearchReportTool)
+        report_tool.invoke({"ticker_symbol": "BTC_USD"})
+        drift_detector.detect.assert_called_once_with("BTC_USD", commit_hash=None)
+
+    def test_build_tool_map_wires_fallback_drift_detector_into_research_report_tool(self):
+        managers = self._create_mock_managers()
+        mock_asset = MagicMock(spec=Asset)
+        db_manager = self._create_research_db_manager()
+        backtest_service = MagicMock(spec=BacktestService)
+        trading_journal = MagicMock(spec=TradingJournal)
+
+        tool_map = ToolFactory.build_tool_map(
+            managers=managers,
+            assets=[mock_asset],
+            trading_journal=trading_journal,
+            backtest_service=backtest_service,
+            db_manager=db_manager,
+        )
+
+        report_tool = tool_map["get_research_report"]
+        self.assertIsInstance(report_tool, ResearchReportTool)
+        report_tool.invoke({"ticker_symbol": "BTC_USD"})
+        backtest_service.build_request.assert_called_once()
 
 
 if __name__ == "__main__":
