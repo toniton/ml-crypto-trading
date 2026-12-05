@@ -224,6 +224,8 @@ class TestExecutionEngineProcess:
 
         result = engine.results[0]
         assert result.execution_price == Decimal("99.98")
+        assert result.slippage_per_unit == Decimal("0.02")
+        assert result.slippage_cost == Decimal("0.002")
 
     def test_fee_deducted_on_buy(self):
         engine, _, _ = _make_engine(
