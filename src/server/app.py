@@ -551,15 +551,19 @@ class ChatApp:
         app.state.main_promotion_service = main_promotion_service
         app.include_router(create_promotion_router())
 
-        research_report_service = ResearchReportService(db_manager=db_manager)
-        app.state.research_report_service = research_report_service
-        app.include_router(create_research_router())
-
         def _detect_live_drift(symbol: str, commit_hash: Optional[str] = None):
             report = trading_proxy.detect_live_drift(symbol, commit_hash=commit_hash)
             if report is None:
                 raise RuntimeError("Live-vs-backtest drift detection is unavailable on this engine instance.")
             return report
+
+        research_report_service = ResearchReportService(
+            db_manager=db_manager,
+            drift_detect_fn=_detect_live_drift,
+            vcs_service=vcs,
+        )
+        app.state.research_report_service = research_report_service
+        app.include_router(create_research_router())
 
         drift_service = DriftApplicationService(
             detect_fn=_detect_live_drift,
@@ -576,6 +580,7 @@ class ChatApp:
             asset_performance_service=asset_performance_service,
             drift_service=drift_service,
             configuration_service=configuration_service,
+            research_report_service=research_report_service,
         )
         app.state.drift_service = drift_service
         app.state.scorecard_service = scorecard_service

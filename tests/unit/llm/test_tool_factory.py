@@ -158,6 +158,7 @@ class TestToolFactory(unittest.TestCase):
         self.assertIn("exchange_read", tool_map)
         self.assertIn("portfolio_summary", tool_map)
         self.assertIn("trading_health", tool_map)
+        self.assertIn("get_research_report", tool_map)
 
         # Test filtering disabled tools
         config = LlmConfig.model_construct(

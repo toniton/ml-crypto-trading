@@ -184,3 +184,7 @@ tools:
       enabled: true
       category: "strategy"
       description: "Computes attribution-driven strategy weight optimization proposals."
+    - name: "get_research_report"
+      enabled: true
+      category: "analysis"
+      description: "Generates statistical validation (DSR, PBO, placebo), cost robustness, capital capacity, and classified drift reports."

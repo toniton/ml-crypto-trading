@@ -1,19 +1,38 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from decimal import Decimal
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
-from api.interfaces.research import DriftCategory, StrategyResearchReport
+from api.interfaces.backtest_request import ExecutionConfiguration
+from api.interfaces.research import (
+    DriftCategory,
+    StatisticalValidationReport,
+    StrategyResearchReport,
+)
+from api.interfaces.scorecard import LifecycleProgress, StageMetrics
 from api.interfaces.trade import Trade
 from src.backtest.analysis.drift_classifier import DriftClassifier
 from src.backtest.analysis.drift_detector import DriftReport
+from src.backtest.domain.result import BacktestResult, PortfolioSnapshot
 from src.backtest.execution.slippage.market_impact_slippage import (
     MarketImpactSlippageModel,
 )
+from src.core.interfaces.database_manager import DatabaseManager
+from src.database.repositories.providers.postgres_backtest_repository import (
+    PostgresBacktestRepository,
+)
+from src.database.repositories.providers.postgres_experiment_repository import (
+    PostgresExperimentRepository,
+)
+from src.database.repositories.providers.postgres_trade_repository import (
+    PostgresTradeRepository,
+)
 from src.llm.tools.research_report_tool import ResearchReportTool
+from src.llm.tools.tool_factory import ToolFactory
 from src.research.capacity.capital_sensitivity_service import CapitalSensitivityService
 from src.research.robustness.robustness_analyzer import RobustnessAnalyzer
 from src.research.validation.deflated_sharpe_calculator import DeflatedSharpeCalculator
@@ -24,6 +43,8 @@ from src.research.validation.statistical_validation_service import (
     StatisticalValidationService,
 )
 from src.server.services.research_report_service import ResearchReportService
+from src.server.services.strategy_scorecard_service import StrategyScorecardService
+from src.vcs.application.service import VCSService
 
 
 def _make_trade(
@@ -146,7 +167,7 @@ class TestPlaceboAndStatisticalValidationService:
         assert report.status == "SUFFICIENT"
         assert report.inference is not None
         assert report.deflated_sharpe is not None
-        assert report.placebo.available is True
+        assert report.model_dump()["placebo"]["available"] is True
 
 
 class TestRobustnessAndCapitalCapacity:
@@ -256,17 +277,16 @@ class TestDriftClassifierAndTool:
         )
 
         tool = ResearchReportTool(research_report_service=mock_report_service)
-        output = tool._run("BTC_USD")
+        output = tool.invoke({"ticker_symbol": "BTC_USD"})
         assert "Strategy Research Report [BTC_USD]" in output
         assert "Deflated Sharpe Ratio" in output
 
     def test_student_t_p_value_matches_finite_sample_critical_values(self) -> None:
-        from src.research.validation.return_series_inference import ReturnSeriesInference
+        # pylint: disable=protected-access
         assert abs(ReturnSeriesInference._two_sided_student_t_p_value(2.776445, 4.0) - 0.05) < 1e-5
         assert abs(ReturnSeriesInference._two_sided_student_t_p_value(2.228139, 10.0) - 0.05) < 1e-5
 
     def test_placebo_runner_falls_back_when_market_length_mismatches_strategy(self) -> None:
-        from src.research.validation.placebo_test_runner import PlaceboTestRunner
         runner = PlaceboTestRunner(placebo_count=20, seed=7)
         strat = [0.01, -0.005, 0.02, 0.015, -0.01, 0.008, 0.012, 0.004, 0.009, 0.011]
         mkt = [0.005] * 25
@@ -276,14 +296,12 @@ class TestDriftClassifierAndTool:
         assert "block sign-flip" in res.note
 
     def test_validation_service_returns_insufficient_data_when_nans_reduce_finite_count(self) -> None:
-        from src.research.validation.statistical_validation_service import StatisticalValidationService
         svc = StatisticalValidationService(bootstrap_samples=50, placebo_count=20, seed=7)
         report = svc.validate("BTC_USD", [0.01, 0.02, float("nan"), 0.03, 0.01])
         assert report.status == "INSUFFICIENT_DATA"
         assert "4 finite return observation" in report.assessment
 
     def test_pbo_large_num_blocks_samples_without_materializing_all_splits(self) -> None:
-        from src.research.validation.pbo_calculator import PboCalculator
         rng = np.random.default_rng(123)
         matrix = rng.normal(0.001, 0.01, size=(120, 4))
         calc = PboCalculator(num_blocks=30, max_splits=32, seed=7)
@@ -293,7 +311,6 @@ class TestDriftClassifierAndTool:
         assert result.num_splits == 32
 
     def test_pbo_identical_trials_use_average_rank_and_avoid_false_100pct_pbo(self) -> None:
-        from src.research.validation.pbo_calculator import PboCalculator
         rng = np.random.default_rng(42)
         col = rng.normal(0.002, 0.01, size=48)
         matrix = np.column_stack([col, col, col, col])
@@ -302,7 +319,6 @@ class TestDriftClassifierAndTool:
         assert result.pbo == 0.0
 
     def test_placebo_runner_falls_back_when_market_or_positions_contain_non_finite(self) -> None:
-        from src.research.validation.placebo_test_runner import PlaceboTestRunner
         runner = PlaceboTestRunner(placebo_count=20, seed=7)
         strat = [0.01, -0.005, 0.02, 0.015, -0.01, 0.008, 0.012, 0.004, 0.009, 0.011]
         mkt = [0.01, float("nan"), 0.02, 0.015, -0.01, 0.008, 0.012, 0.004, 0.009, 0.011]
@@ -312,7 +328,6 @@ class TestDriftClassifierAndTool:
         assert "block sign-flip" in res.note
 
     def test_robustness_analyzer_normalizes_negative_sell_slippage_to_positive_cost(self) -> None:
-        from src.research.robustness.robustness_analyzer import RobustnessAnalyzer
         trades = [
             _make_trade(i, gross_pnl=10.0, fees=1.0, slippage=-2.0)
             for i in range(6)
@@ -322,3 +337,154 @@ class TestDriftClassifierAndTool:
         )
         returns = [pt.net_return_pct for pt in report.cost_stress]
         assert returns[0] > returns[1] > returns[2]
+
+    @staticmethod
+    def _mock_db_manager(bt_repo: MagicMock, exp_repo: MagicMock, trade_repo: MagicMock) -> MagicMock:
+        repos = {
+            PostgresBacktestRepository: bt_repo,
+            PostgresExperimentRepository: exp_repo,
+            PostgresTradeRepository: trade_repo,
+        }
+        uow = MagicMock()
+        uow.get_repository.side_effect = repos.get
+
+        @contextmanager
+        def _uow_ctx():
+            yield uow
+
+        db_manager = MagicMock(spec=DatabaseManager)
+        db_manager.get_unit_of_work.side_effect = _uow_ctx
+        return db_manager
+
+    def test_research_report_service_uses_snapshots_filters_ticker_and_classifies_full_drift(self) -> None:
+        snapshots = [
+            PortfolioSnapshot(
+                timestamp=1000 + i * 60,
+                cash=Decimal(str(10_000 + i * 50)),
+                positions={},
+                equity=Decimal(str(10_000 + i * 50)),
+            )
+            for i in range(8)
+        ]
+        sim_trades = [_make_trade(i, gross_pnl=25.0, regime="TRENDING_UP") for i in range(6)]
+        bt_result = BacktestResult(
+            session_id="sess_btc",
+            ticker_symbol="BTC_USD",
+            initial_balance=Decimal("10000"),
+            final_balance=Decimal("10350"),
+            final_equity=Decimal("10350"),
+            execution=ExecutionConfiguration(),
+            portfolio_snapshots=snapshots,
+            trades=sim_trades,
+        )
+        returns = ResearchReportService._extract_return_series(bt_result)  # pylint: disable=protected-access
+        assert len(returns) == 7
+
+        bt_repo = MagicMock()
+        bt_repo.get_result.return_value = bt_result
+        exp_repo = MagicMock()
+        exp_repo.list_experiments.return_value = [
+            {"ticker_symbol": "ETH_USD", "status": "COMPLETED", "run_bindings": [{"backtest_session_id": "eth_1"}]},
+            {
+                "ticker_symbol": "BTC_USD",
+                "status": "COMPLETED",
+                "base_commit_hash": "validated_abc1234",
+                "run_bindings": [{"backtest_session_id": "sess_btc"}],
+            },
+        ]
+        trade_repo = MagicMock()
+        trade_repo.get_by_ticker_symbol.return_value = [
+            _make_trade(i, gross_pnl=10.0, slippage=2.0, regime="RANGING") for i in range(4)
+        ]
+        db_manager = self._mock_db_manager(bt_repo, exp_repo, trade_repo)
+        vcs = MagicMock(spec=VCSService)
+        vcs.resolve_commit_hash.return_value = "running_def5678"
+        drift_report = DriftReport(
+            ticker_symbol="BTC_USD",
+            simulated_fill_count=5,
+            live_fill_count=3,
+            simulated_quantity=Decimal("5"),
+            live_quantity=Decimal("3"),
+            simulated_average_price=Decimal("100"),
+            live_average_price=Decimal("100"),
+            fill_count_drift=-2,
+            quantity_drift=Decimal("-2"),
+            price_drift=Decimal("0"),
+            drifted=True,
+        )
+        drift_fn = MagicMock(return_value=drift_report)
+
+        service = ResearchReportService(
+            db_manager=db_manager,
+            drift_detect_fn=drift_fn,
+            vcs_service=vcs,
+        )
+        report = service.build_report("BTC_USD")
+
+        exp_repo.list_experiments.assert_called_once_with(limit=ResearchReportService.SESSION_SCAN_LIMIT)
+        trade_repo.get_by_ticker_symbol.assert_called_once_with("BTC_USD")
+        drift_fn.assert_called_once_with("BTC_USD", commit_hash="running_def5678")
+        assert report.drift_classification is not None
+        categories = set(report.drift_classification.categories)
+        assert DriftCategory.SIGNAL_DRIFT in categories
+        assert DriftCategory.CONFIG_DRIFT in categories
+
+    def test_research_report_service_does_not_fallback_when_explicit_experiment_missing(self) -> None:
+        bt_repo = MagicMock()
+        exp_repo = MagicMock()
+        exp_repo.get_experiment.return_value = None
+        trade_repo = MagicMock()
+        trade_repo.get_by_ticker_symbol.return_value = []
+        db_manager = self._mock_db_manager(bt_repo, exp_repo, trade_repo)
+
+        service = ResearchReportService(db_manager=db_manager)
+        report = service.build_report("BTC_USD", experiment_id="exp_unknown")
+
+        assert report.statistical_validation.status == "UNAVAILABLE"
+        bt_repo.list_sessions.assert_not_called()
+
+    def test_scorecard_and_tool_factory_wire_research_report(self) -> None:
+        expected_report = StrategyResearchReport(
+            ticker_symbol="BTC_USD",
+            statistical_validation=StatisticalValidationReport(
+                ticker_symbol="BTC_USD",
+                status="SUFFICIENT",
+            ),
+            assessment="ok",
+        )
+        mock_report_service = MagicMock(spec=ResearchReportService)
+        mock_report_service.build_report.return_value = expected_report
+
+        drift_service = MagicMock()
+        drift_service.get_snapshot.return_value = None
+
+        scorecard_service = StrategyScorecardService(
+            db_manager=MagicMock(spec=DatabaseManager),
+            vcs_service=MagicMock(spec=VCSService),
+            walk_forward_service=MagicMock(),
+            simulation_orchestrator=MagicMock(),
+            simulation_report_service=MagicMock(),
+            experiment_service=MagicMock(),
+            asset_performance_service=MagicMock(),
+            drift_service=drift_service,
+            research_report_service=mock_report_service,
+        )
+        stage = StageMetrics(stage="backtest", label="Backtest")
+        scorecard_service._resolve_commit = MagicMock(return_value=("abc1234", "msg"))  # pylint: disable=protected-access
+        scorecard_service._load_backtest_stage = MagicMock(return_value=stage)  # pylint: disable=protected-access
+        scorecard_service._load_walk_forward_stages = MagicMock(return_value=(stage, stage, []))  # pylint: disable=protected-access
+        scorecard_service._load_simulation_stage = MagicMock(return_value=(stage, None, None))  # pylint: disable=protected-access
+        scorecard_service._load_live_stage = MagicMock(return_value=(stage, []))  # pylint: disable=protected-access
+        scorecard_service._load_experiment_gate = MagicMock(return_value=("exp_1", None))  # pylint: disable=protected-access
+        scorecard_service._build_lifecycle_progress = MagicMock(return_value=LifecycleProgress())  # pylint: disable=protected-access
+        scorecard = scorecard_service.get_scorecard("BTC_USD")
+        assert scorecard.research_report == expected_report
+        mock_report_service.build_report.assert_called_once_with(
+            ticker_symbol="BTC_USD",
+            experiment_id="exp_1",
+            commit_hash="abc1234",
+        )
+
+        # Verify ToolFactory.build_research_tools constructs get_research_report.
+        research_tools = ToolFactory.build_research_tools(mock_report_service)
+        assert "get_research_report" in research_tools

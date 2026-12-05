@@ -29,6 +29,7 @@ from src.llm.tools.open_orders_tool import GetOpenOrdersTool
 from src.llm.tools.portfolio_summary_tool import PortfolioSummaryTool
 from src.llm.tools.position_tool import PositionTool
 from src.llm.tools.recent_trades_tool import RecentTradesTool
+from src.llm.tools.research_report_tool import ResearchReportTool
 from src.llm.tools.retention_governance_tool import RetentionGovernanceTool
 from src.llm.tools.session_summary_tool import SessionSummaryTool
 from src.llm.tools.strategy_optimizer_tool import StrategyOptimizerTool
@@ -43,6 +44,7 @@ from src.retention.manager import RetentionManager
 from src.server.services.experiment_application_service import (
     ExperimentApplicationService,
 )
+from src.server.services.research_report_service import ResearchReportService
 from src.server.services.walk_forward_application_service import (
     WalkForwardApplicationService,
 )
@@ -228,6 +230,16 @@ class ToolFactory:
             ),
         }
 
+    @staticmethod
+    def build_research_tools(
+            research_report_service: ResearchReportService,
+    ) -> Dict[str, BaseTool]:
+        return {
+            "get_research_report": ResearchReportTool(
+                research_report_service=research_report_service,
+            ),
+        }
+
     @classmethod
     # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     def build_tool_map(
@@ -246,6 +258,7 @@ class ToolFactory:
             activity_tracker: Optional[AssetActivityTracker] = None,
             experiment_service: Optional[ExperimentApplicationService] = None,
             retention_manager: Optional[RetentionManager] = None,
+            research_report_service: Optional[ResearchReportService] = None,
     ) -> Dict[str, BaseTool]:
         tools = cls.build_core_trading_tools(
             managers=managers,
@@ -261,6 +274,13 @@ class ToolFactory:
         if db_manager is not None:
             config_svc = ConfigurationService(vcs) if vcs is not None else None
             tools.update(cls.build_attribution_tools(db_manager, managers.session_manager, config_svc))
+            report_svc = research_report_service or ResearchReportService(
+                db_manager=db_manager,
+                vcs_service=vcs,
+            )
+            tools.update(cls.build_research_tools(report_svc))
+        elif research_report_service is not None:
+            tools.update(cls.build_research_tools(research_report_service))
         if walk_forward_service is not None:
             tools.update(cls.build_walk_forward_tools(walk_forward_service))
         if oracle_service is not None:
