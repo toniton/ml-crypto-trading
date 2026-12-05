@@ -21,6 +21,7 @@ from src.database.repositories.providers.postgres_promotion_repository import (
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.server.services.canonical_config import CanonicalConfigService
 from src.server.services.promotion_policy import PromotionPolicy
+from src.server.services.promotion_policy_service import PromotionPolicyService
 from src.vcs.application.service import VCSService
 
 
@@ -30,21 +31,44 @@ class MainPromotionService(ApplicationLoggingMixin):
             db_manager: DatabaseManager,
             vcs_service: VCSService,
             policy: Optional[PromotionPolicy] = None,
+            policy_service: Optional[PromotionPolicyService] = None,
     ) -> None:
         self._db_manager = db_manager
         self._vcs_service = vcs_service
         self._policy = policy or PromotionPolicy()
+        self._policy_service = policy_service
 
-    def preview_promotion(self, req: PromoteToMainRequest) -> dict[str, Any]:  # pylint: disable=too-many-locals
+    def _get_policy(self) -> PromotionPolicy:
+        if self._policy_service is not None:
+            return self._policy_service.get_active_policy()
+        return self._policy
+
+    @staticmethod
+    def _resolve_has_report(req: PromoteToMainRequest) -> bool:
+        report_id = (req.report_id or "").strip()
+        run_id = (req.run_id or "").strip()
+        if bool(report_id) != bool(run_id):
+            raise ValueError("report_id and run_id must be provided together.")
+        return bool(report_id and run_id)
+
+    def preview_promotion(self, req: PromoteToMainRequest) -> dict[str, Any]:  # pylint: disable=too-many-locals,too-many-branches
+        active_policy = self._get_policy()
         exp = self._get_experiment(req.experiment_id)
         candidate, source_commit = self._get_candidate_and_commit(exp, req.candidate_id)
-        report = self._get_and_validate_report(
-            experiment=exp,
-            candidate=candidate,
-            source_commit=source_commit,
-            report_id=req.report_id,
-            run_id=req.run_id,
-        )
+
+        has_report = self._resolve_has_report(req)
+        report: Optional[dict[str, Any]] = None
+        gate_b_current: Optional[dict[str, Any]] = None
+        if has_report:
+            report = self._get_and_validate_report_integrity(
+                experiment=exp,
+                candidate=candidate,
+                source_commit=source_commit,
+                report_id=str(req.report_id),
+                run_id=str(req.run_id),
+            )
+            gate_b_eval = self._evaluate_report_against_policy(report, active_policy)
+            gate_b_current = gate_b_eval.model_dump(mode="json")
 
         merge_preview = self._vcs_service.preview_merge(
             source_ref_or_commit=source_commit,
@@ -84,41 +108,75 @@ class MainPromotionService(ApplicationLoggingMixin):
             "merge_base_hash": base_hash,
         }
 
-        config_hash_match = False
-        if not conflicts and merged_config is not None:
-            with self._db_manager.get_unit_of_work() as uow:
-                run_repo = uow.get_repository(PostgresSimulatedRunRepository)
-                run_data = run_repo.get_run(req.run_id)
-            actual_effective = CanonicalConfigService.build_effective_config(
-                candidate=merged_config,
-                experiment=exp,
-                execution_spec=run_data.get("execution_spec") if run_data else {},
-                market_data_spec=run_data.get("market_data_spec") if run_data else {},
-            )
-            actual_hash = CanonicalConfigService.compute_hash(actual_effective)
-            config_hash_match = actual_hash == report.get("config_hash")
+        config_hash_match = True
+        if has_report and report is not None:
+            config_hash_match = False
+            if not conflicts and merged_config is not None:
+                with self._db_manager.get_unit_of_work() as uow:
+                    run_repo = uow.get_repository(PostgresSimulatedRunRepository)
+                    run_data = run_repo.get_run(str(req.run_id))
+                actual_effective = CanonicalConfigService.build_effective_config(
+                    candidate=merged_config,
+                    experiment=exp,
+                    execution_spec=run_data.get("execution_spec") if run_data else {},
+                    market_data_spec=run_data.get("market_data_spec") if run_data else {},
+                )
+                actual_hash = CanonicalConfigService.compute_hash(actual_effective)
+                config_hash_match = actual_hash == report.get("config_hash")
 
-        gate_c = self._policy.evaluate_gate_c(
+        gate_c = active_policy.evaluate_gate_c(
             approver=req.approver,
             merge_preview=preview_dict,
             config_hash_match=config_hash_match,
+            paper_simulation_attached=has_report,
         )
 
+        hard_errors = [
+            c.message for c in gate_c.checks if c.status.value != "PASSED"
+        ]
+        required_overrides: list[str] = []
+        override_messages: list[str] = []
+
+        if not has_report and active_policy.require_paper_simulation:
+            required_overrides.append("paper_simulation")
+            override_messages.append(
+                "Paper simulation is required by policy; override required for direct promotion."
+            )
+        elif has_report and gate_b_current is not None:
+            if gate_b_current.get("decision") != GateDecision.PASS.value:
+                required_overrides.append("gate_b")
+                failed_b = [
+                    c.get("message", "")
+                    for c in gate_b_current.get("checks", [])
+                    if c.get("status") != "PASSED"
+                ]
+                override_messages.append(
+                    f"Gate B ({gate_b_current.get('decision')}): "
+                    + ("; ".join(failed_b) or "Simulation checks did not pass.")
+                )
+
+        eligible = len(hard_errors) == 0 and len(required_overrides) == 0
+        eligible_with_override = len(hard_errors) == 0 and len(required_overrides) > 0
+
         return {
-            "eligible": gate_c.decision == GateDecision.PASS,
+            "eligible": eligible,
+            "eligible_with_override": eligible_with_override,
+            "required_overrides": required_overrides,
+            "errors": hard_errors + override_messages,
+            "gate_b_current": gate_b_current,
             "gate_c": gate_c.model_dump(mode="json"),
+            "policy_snapshot": active_policy.to_config().model_dump(mode="json"),
             "merge_preview": preview_dict,
             "source_commit": source_commit,
             "target_ref": req.target_ref,
-            "config_hash": report.get("config_hash"),
+            "config_hash": report.get("config_hash") if report else None,
         }
 
-    def promote_to_main(  # pylint: disable=too-many-locals
+    def promote_to_main(  # pylint: disable=too-many-locals,too-many-branches
             self,
             req: PromoteToMainRequest,
             resolved_config: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
-        # Enforce idempotency: return existing successful promotion if already processed
         with self._db_manager.get_unit_of_work() as uow:
             promo_repo = uow.get_repository(PostgresPromotionRecordRepository)
             existing = promo_repo.get_by_idempotency_key(req.idempotency_key)
@@ -132,16 +190,22 @@ class MainPromotionService(ApplicationLoggingMixin):
 
         exp = self._get_experiment(req.experiment_id)
         candidate, source_commit = self._get_candidate_and_commit(exp, req.candidate_id)
-        report = self._get_and_validate_report(
-            experiment=exp,
-            candidate=candidate,
-            source_commit=source_commit,
-            report_id=req.report_id,
-            run_id=req.run_id,
-        )
+        has_report = self._resolve_has_report(req)
+        report: Optional[dict[str, Any]] = None
+        if has_report:
+            report = self._get_and_validate_report_integrity(
+                experiment=exp,
+                candidate=candidate,
+                source_commit=source_commit,
+                report_id=str(req.report_id),
+                run_id=str(req.run_id),
+            )
 
         preview_result = self.preview_promotion(req)
         gate_c = preview_result["gate_c"]
+        gate_b_current = preview_result.get("gate_b_current")
+        required_overrides: list[str] = list(preview_result.get("required_overrides", []))
+        policy_snapshot = preview_result.get("policy_snapshot", {})
 
         checks_by_name = {c["name"]: c for c in gate_c.get("checks", [])}
         approver_check = checks_by_name.get("authorized_approver")
@@ -155,10 +219,10 @@ class MainPromotionService(ApplicationLoggingMixin):
             if not resolved_config:
                 raise ValueError(f"Promotion blocked: {conflict_check.get('message')}")
 
-        if resolved_config:
+        if resolved_config and has_report and report is not None:
             with self._db_manager.get_unit_of_work() as uow:
                 run_repo = uow.get_repository(PostgresSimulatedRunRepository)
-                run_data = run_repo.get_run(req.run_id)
+                run_data = run_repo.get_run(str(req.run_id))
             resolved_effective = CanonicalConfigService.build_effective_config(
                 candidate=resolved_config,
                 experiment=exp,
@@ -172,16 +236,56 @@ class MainPromotionService(ApplicationLoggingMixin):
                     f"simulation report evidence hash '{report.get('config_hash')}'. "
                     "Simulation evidence is required for resolved configuration before promotion."
                 )
-        elif hash_check and hash_check.get("status") != "PASSED":
+        elif has_report and hash_check and hash_check.get("status") != "PASSED":
             raise ValueError(f"Promotion blocked: {hash_check.get('message')}")
 
+        requested_bypasses = {
+            g.strip().lower() for g in (req.bypass_gates or []) if g and g.strip()
+        }
+        missing_bypasses = [
+            gate for gate in required_overrides if gate not in requested_bypasses
+        ]
+        if missing_bypasses:
+            if "paper_simulation" in missing_bypasses:
+                raise ValueError(
+                    "Candidate promotion blocked: Paper simulation is required by policy. "
+                    "Run a paper simulation or explicitly bypass 'paper_simulation' with an override_reason."
+                )
+            decision_str = (
+                gate_b_current.get("decision")
+                if gate_b_current
+                else (report.get("decision") if report else "UNKNOWN")
+            )
+            raise ValueError(
+                f"Candidate promotion blocked: Simulation report '{req.report_id}' has decision "
+                f"'{decision_str}', must be 'PASS' (or explicitly bypass 'gate_b' with an override_reason)."
+            )
+
+        override_reason = (req.override_reason or "").strip()
+        applied_overrides = [g for g in required_overrides if g in requested_bypasses]
+        if applied_overrides and not override_reason:
+            raise ValueError(
+                "An override_reason is required when bypassing promotion gates."
+            )
+
+        report_line = (
+            f"Report: {req.report_id} (run {req.run_id})"
+            if has_report
+            else "Report: None (Direct promotion)"
+        )
+        override_line = (
+            f"\nBypassed Gates: {', '.join(applied_overrides)}\nOverride Reason: {override_reason}"
+            if applied_overrides
+            else ""
+        )
         merge_message = (
             f"Promote candidate '{candidate.get('name', req.candidate_id)}' "
             f"from experiment '{req.experiment_id}' to {req.target_ref}\n\n"
             f"Approver: {req.approver}\n"
-            f"Report: {req.report_id} (run {req.run_id})\n"
-            f"Config Hash: {report.get('config_hash')}\n"
+            f"{report_line}\n"
+            f"Config Hash: {report.get('config_hash') if report else 'N/A'}\n"
             f"Notes: {req.approval_notes or 'None'}"
+            f"{override_line}"
         )
 
         merge_result = self._vcs_service.merge(
@@ -198,6 +302,15 @@ class MainPromotionService(ApplicationLoggingMixin):
             merge_commit = merge_result.merge_commit_hash
         promotion_id = f"promo_{uuid.uuid4().hex[:12]}"
 
+        gate_results_payload: dict[str, Any] = {
+            "gate_c": gate_c,
+            "gate_b_current": gate_b_current,
+            "policy_snapshot": policy_snapshot,
+            "bypassed_gates": applied_overrides,
+            "override_reason": override_reason or None,
+            "merge_commit": merge_commit,
+        }
+
         with self._db_manager.get_unit_of_work() as uow:
             promo_repo = uow.get_repository(PostgresPromotionRecordRepository)
             promo_repo.save_promotion(
@@ -210,30 +323,58 @@ class MainPromotionService(ApplicationLoggingMixin):
                 status=PromotionLifecycleState.PROMOTED.value,
                 approver=req.approver,
                 approval_notes=req.approval_notes,
-                gate_results={"gate_c": gate_c, "merge_commit": merge_commit},
+                gate_results=gate_results_payload,
                 merge_commit_hash=merge_commit,
-                report_id=req.report_id,
-                run_id=req.run_id,
-                config_hash=report.get("config_hash"),
+                report_id=req.report_id if has_report else None,
+                run_id=req.run_id if has_report else None,
+                config_hash=report.get("config_hash") if report else None,
             )
 
             audit_repo = uow.get_repository(PostgresPromotionAuditRepository)
+            if applied_overrides:
+                audit_repo.record_event(
+                    event_id=f"evt_{uuid.uuid4().hex[:10]}",
+                    promotion_id=promotion_id,
+                    event_type="PROMOTION_GATE_OVERRIDDEN",
+                    from_state=PromotionLifecycleState.REPORT_READY.value
+                    if has_report
+                    else PromotionLifecycleState.EXPERIMENT.value,
+                    to_state=PromotionLifecycleState.PROMOTED.value,
+                    actor=req.approver,
+                    payload={
+                        "experiment_id": req.experiment_id,
+                        "candidate_id": req.candidate_id,
+                        "bypassed_gates": applied_overrides,
+                        "override_reason": override_reason,
+                        "policy_snapshot": policy_snapshot,
+                    },
+                )
+
             audit_repo.record_event(
                 event_id=f"evt_{uuid.uuid4().hex[:10]}",
                 promotion_id=promotion_id,
                 event_type="PROMOTED_TO_MAIN",
-                from_state=PromotionLifecycleState.PROMOTION_ELIGIBLE.value,
+                from_state=PromotionLifecycleState.PROMOTION_ELIGIBLE.value
+                if not applied_overrides
+                else (
+                    PromotionLifecycleState.REPORT_READY.value
+                    if has_report
+                    else PromotionLifecycleState.EXPERIMENT.value
+                ),
                 to_state=PromotionLifecycleState.PROMOTED.value,
                 actor=req.approver,
                 payload={
                     "experiment_id": req.experiment_id,
                     "candidate_id": req.candidate_id,
-                    "report_id": req.report_id,
-                    "run_id": req.run_id,
-                    "config_hash": report.get("config_hash"),
+                    "report_id": req.report_id if has_report else None,
+                    "run_id": req.run_id if has_report else None,
+                    "config_hash": report.get("config_hash") if report else None,
                     "source_commit": source_commit,
                     "merge_commit": merge_commit,
                     "target_ref": req.target_ref,
+                    "bypassed_gates": applied_overrides,
+                    "override_reason": override_reason or None,
+                    "policy_snapshot": policy_snapshot,
                 },
             )
 
@@ -251,12 +392,14 @@ class MainPromotionService(ApplicationLoggingMixin):
             "idempotency_key": req.idempotency_key,
             "experiment_id": req.experiment_id,
             "candidate_id": req.candidate_id,
-            "report_id": req.report_id,
-            "run_id": req.run_id,
-            "config_hash": report.get("config_hash"),
+            "report_id": req.report_id if has_report else None,
+            "run_id": req.run_id if has_report else None,
+            "config_hash": report.get("config_hash") if report else None,
             "status": PromotionLifecycleState.PROMOTED.value,
             "merge_commit_hash": merge_commit,
             "approver": req.approver,
+            "bypassed_gates": applied_overrides,
+            "override_reason": override_reason or None,
             "live_trading_status": "UNTOUCHED_SAFEGUARDED",
         }
 
@@ -290,7 +433,7 @@ class MainPromotionService(ApplicationLoggingMixin):
 
         return candidate, source_commit
 
-    def _get_and_validate_report(
+    def _get_and_validate_report_integrity(
             self,
             experiment: dict[str, Any],
             candidate: dict[str, Any],
@@ -313,12 +456,6 @@ class MainPromotionService(ApplicationLoggingMixin):
             run = run_repo.get_run(run_id)
             if not run:
                 raise ValueError(f"Simulated run '{run_id}' not found.")
-
-        if report.get("decision") != GateDecision.PASS.value:
-            raise ValueError(
-                f"Candidate promotion blocked: Simulation report '{report_id}' has decision "
-                f"'{report.get('decision')}', must be 'PASS'."
-            )
 
         if run.get("experiment_id") != experiment.get("experiment_id"):
             raise ValueError(
@@ -361,3 +498,33 @@ class MainPromotionService(ApplicationLoggingMixin):
             )
 
         return report
+
+    @staticmethod
+    def _evaluate_report_against_policy(
+            report: dict[str, Any],
+            policy: PromotionPolicy,
+    ) -> Any:
+        summary = report.get("summary_metrics") or {}
+        payload = report.get("report_payload") or {}
+        baseline_comp = payload.get("baseline_comparison") or {}
+        baseline_metrics: Optional[dict[str, Any]] = None
+        if baseline_comp.get("baseline_available") and (
+            baseline_comp.get("baseline_net_return_pct") is not None
+        ):
+            baseline_metrics = {
+                "net_return_pct": float(baseline_comp["baseline_net_return_pct"])
+            }
+
+        raw_diag = payload.get("operational_diagnostics")
+        diagnostics: Optional[dict[str, Any]] = None
+        if isinstance(raw_diag, dict) and raw_diag.get("telemetry_available") is True:
+            diagnostics = {
+                **raw_diag,
+                "telemetry_available": True,
+            }
+
+        return policy.evaluate_gate_b(
+            metrics=summary,
+            baseline_metrics=baseline_metrics,
+            operational_diagnostics=diagnostics,
+        )

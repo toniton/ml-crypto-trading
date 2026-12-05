@@ -3,11 +3,14 @@ from __future__ import annotations
 from typing import Any, List, Optional, cast
 
 from src.database.dao.promotion_audit_event_dao import PromotionAuditEventDao
+from src.database.dao.promotion_policy_dao import PromotionPolicyDao
+from src.database.tenant_context import TenantContext
 from src.database.dao.promotion_record_dao import PromotionRecordDao
 from src.database.dao.simulated_run_dao import SimulatedRunDao
 from src.database.dao.simulation_report_dao import SimulationReportDao
 from src.database.repositories.promotion_repository import (
     PromotionAuditRepository,
+    PromotionPolicyRepository,
     PromotionRecordRepository,
     SimulatedRunRepository,
     SimulationReportRepository,
@@ -522,4 +525,124 @@ class PostgresPromotionAuditRepository(PromotionAuditRepository):
             "actor": row.actor,
             "payload": row.payload or {},
             "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+
+
+class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
+
+    def save(self, entity: PromotionPolicyDao) -> PromotionPolicyDao:
+        self.save_policy(self._to_dict(entity))
+        return entity
+
+    def get(self, entity_id: str) -> Optional[PromotionPolicyDao]:
+        tenant_id = TenantContext.get_current_tenant_id()
+        row = (
+            self.database_session.query(PromotionPolicyDao)
+            .filter(
+                PromotionPolicyDao.user_id == tenant_id,
+                PromotionPolicyDao.id == entity_id,
+            )
+            .first()
+        )
+        return cast(Optional[PromotionPolicyDao], row)
+
+    def get_all(self) -> List[PromotionPolicyDao]:
+        rows = self.database_session.query(PromotionPolicyDao).all()
+        return cast(List[PromotionPolicyDao], rows)
+
+    def update(self, entity_id: str, entity: PromotionPolicyDao) -> None:
+        self.save(entity)
+
+    def upsert(self, entity: PromotionPolicyDao) -> None:
+        self.save(entity)
+
+    def get_policy(self, policy_id: str = "default") -> Optional[dict[str, Any]]:
+        tenant_id = TenantContext.get_current_tenant_id()
+        row = (
+            self.database_session.query(PromotionPolicyDao)
+            .filter(
+                PromotionPolicyDao.user_id == tenant_id,
+                PromotionPolicyDao.id == policy_id,
+            )
+            .first()
+        )
+        return self._to_dict(row) if row else None
+
+    def save_policy(self, policy_data: dict[str, Any]) -> dict[str, Any]:
+        tenant_id = TenantContext.get_current_tenant_id()
+        policy_id = str(policy_data.get("policy_id") or "default")
+        existing = (
+            self.database_session.query(PromotionPolicyDao)
+            .filter(
+                PromotionPolicyDao.user_id == tenant_id,
+                PromotionPolicyDao.id == policy_id,
+            )
+            .first()
+        )
+        if existing:
+            existing.require_prior_backtest = bool(
+                policy_data["require_prior_backtest"]
+            )
+            existing.require_paper_simulation = bool(
+                policy_data["require_paper_simulation"]
+            )
+            existing.default_simulation_duration_minutes = int(
+                policy_data["default_simulation_duration_minutes"]
+            )
+            existing.min_trades = int(policy_data["min_trades"])
+            existing.max_drawdown_pct = float(policy_data["max_drawdown_pct"])
+            existing.require_baseline_comparison = bool(
+                policy_data["require_baseline_comparison"]
+            )
+            existing.min_return_vs_baseline_pct = float(
+                policy_data["min_return_vs_baseline_pct"]
+            )
+            existing.require_telemetry = bool(policy_data["require_telemetry"])
+            existing.max_runtime_errors = int(policy_data["max_runtime_errors"])
+            existing.updated_by = str(policy_data.get("updated_by") or "operator")
+            target = existing
+        else:
+            target = PromotionPolicyDao(
+                id=policy_id,
+                user_id=tenant_id,
+                require_prior_backtest=bool(policy_data["require_prior_backtest"]),
+                require_paper_simulation=bool(
+                    policy_data["require_paper_simulation"]
+                ),
+                default_simulation_duration_minutes=int(
+                    policy_data["default_simulation_duration_minutes"]
+                ),
+                min_trades=int(policy_data["min_trades"]),
+                max_drawdown_pct=float(policy_data["max_drawdown_pct"]),
+                require_baseline_comparison=bool(
+                    policy_data["require_baseline_comparison"]
+                ),
+                min_return_vs_baseline_pct=float(
+                    policy_data["min_return_vs_baseline_pct"]
+                ),
+                require_telemetry=bool(policy_data["require_telemetry"]),
+                max_runtime_errors=int(policy_data["max_runtime_errors"]),
+                updated_by=str(policy_data.get("updated_by") or "operator"),
+            )
+            self.database_session.add(target)
+        self.database_session.flush()
+        return self._to_dict(target)
+
+    @staticmethod
+    def _to_dict(row: PromotionPolicyDao) -> dict[str, Any]:
+        return {
+            "policy_id": row.id,
+            "require_prior_backtest": bool(row.require_prior_backtest),
+            "require_paper_simulation": bool(row.require_paper_simulation),
+            "default_simulation_duration_minutes": int(
+                row.default_simulation_duration_minutes
+            ),
+            "min_trades": int(row.min_trades),
+            "max_drawdown_pct": float(row.max_drawdown_pct),
+            "require_baseline_comparison": bool(row.require_baseline_comparison),
+            "min_return_vs_baseline_pct": float(row.min_return_vs_baseline_pct),
+            "require_telemetry": bool(row.require_telemetry),
+            "max_runtime_errors": int(row.max_runtime_errors),
+            "updated_by": row.updated_by,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
         }

@@ -92,6 +92,7 @@ from src.server.services.evidence_proposal_application_service import (
 )
 from src.server.services.main_promotion_service import MainPromotionService
 from src.server.services.promotion_policy import PromotionPolicy
+from src.server.services.promotion_policy_service import PromotionPolicyService
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
 from src.simulation.live_market_data_provider import LiveSimulationMarketDataProvider
@@ -522,9 +523,11 @@ class ChatApp:
         app.include_router(create_evidence_proposal_router())
 
         promotion_policy = PromotionPolicy()
+        promotion_policy_service = PromotionPolicyService(db_manager=db_manager)
         simulation_report_service = SimulationReportService(
             db_manager=db_manager,
             policy=promotion_policy,
+            policy_service=promotion_policy_service,
         )
         simulation_market_data_provider = LiveSimulationMarketDataProvider(
             event_bus=event_bus,
@@ -537,13 +540,16 @@ class ChatApp:
             vcs_service=vcs,
             policy=promotion_policy,
             market_data_provider=simulation_market_data_provider,
+            policy_service=promotion_policy_service,
         )
         main_promotion_service = MainPromotionService(
             db_manager=db_manager,
             vcs_service=vcs,
             policy=promotion_policy,
+            policy_service=promotion_policy_service,
         )
         app.state.promotion_policy = promotion_policy
+        app.state.promotion_policy_service = promotion_policy_service
         app.state.simulation_report_service = simulation_report_service
         app.state.simulation_orchestrator = simulation_orchestrator
         app.state.main_promotion_service = main_promotion_service
