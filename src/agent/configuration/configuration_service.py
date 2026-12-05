@@ -23,10 +23,29 @@ from src.vcs.application.service import VCSService
 from src.vcs.domain.exceptions import VcsError
 
 
+from api.interfaces.trade_action import TradeAction
+from src.configuration.strategies_config import StrategiesConfig
+from src.trading.strategies.strategy_registry import StrategyRegistry
+from src.trading.strategies.strategy_resolver import StrategyResolver
+
 class ConfigurationService(AgentLoggingMixin):
-    def __init__(self, vcs: VCSService):
+    def __init__(
+            self,
+            vcs: VCSService,
+            strategy_registry: Optional[StrategyRegistry] = None,
+    ):
         self._vcs = vcs
-        self._schema = ConfigurationSchema()
+        self._strategy_registry = strategy_registry
+        self._schema = ConfigurationSchema(strategy_registry=strategy_registry)
+
+    def get_strategy_registry(self) -> StrategyRegistry:
+        if self._strategy_registry is None:
+            try:
+                self._strategy_registry = StrategyRegistry(StrategiesConfig().strategies)
+            except Exception as exc:  # pylint: disable=broad-except
+                self.agent_logger.warning(f"Failed to load predefined strategies registry: {exc}")
+                self._strategy_registry = StrategyRegistry([])
+        return self._strategy_registry
 
     @property
     def vcs(self) -> VCSService:
@@ -110,6 +129,14 @@ class ConfigurationService(AgentLoggingMixin):
             return "identity"
         if path.endswith(".candles_timeframe") or path.endswith(".schedule"):
             return "market_feed"
+        if ".portfolio.exposure." in path:
+            return "portfolio_exposure"
+        if ".portfolio.regime." in path:
+            return "market_regime"
+        if ".portfolio.guard." in path:
+            return "portfolio_guard"
+        if path.startswith("health."):
+            return "health"
         if path.endswith(".min_quantity") or path.endswith(".dynamic_quantity"):
             return "trade_sizing"
         return "other"
@@ -130,6 +157,18 @@ class ConfigurationService(AgentLoggingMixin):
                            "Circuit breaker. Halts trading when losses breach the tolerated drawdown window.",
                            "assets.{asset}.guard_config"),
         "trade_sizing": ("Trade sizing", "Minimum executable order size on the exchange.", "assets.{asset}"),
+        "portfolio_exposure": ("Portfolio exposure overrides",
+                               "Asset-level exposure caps overriding global portfolio limits.",
+                               "assets.{asset}.portfolio.exposure"),
+        "market_regime": ("Market regime overrides",
+                          "Asset-level volatility, trend, and spread thresholds for regime detection.",
+                          "assets.{asset}.portfolio.regime"),
+        "portfolio_guard": ("Portfolio guard overrides",
+                            "Asset-level portfolio drawdown, daily loss, and reserve guardrails.",
+                            "assets.{asset}.portfolio.guard"),
+        "health": ("Health monitoring",
+                   "Global health state machine thresholds and automatic recovery hysteresis.",
+                   "health"),
     }
 
     _SCHEDULE_LABELS: dict = {0: "second", 1: "minute", 2: "hour", 3: "day", 4: "week", 5: "month"}
@@ -201,7 +240,10 @@ class ConfigurationService(AgentLoggingMixin):
             if self._section_for_field(field) != "strategies":
                 continue
             parts = field.path.split(".")
-            strategy_name, field_name = parts[3], parts[4]
+            if len(parts) < 5:
+                continue
+            strategy_name = parts[3]
+            field_name = ".".join(parts[4:])
             grouping.setdefault(strategy_name, {})[field_name] = field
 
         cards: list[StrategyCard] = []
@@ -210,6 +252,8 @@ class ConfigurationService(AgentLoggingMixin):
                 field = components.get(field_name)
                 return field.value if field is not None else None
 
+            raw_allowed = value("allowed_regimes")
+            raw_regime_weights = value("regime_weights")
             cards.append(
                 StrategyCard(
                     name=name,
@@ -217,8 +261,17 @@ class ConfigurationService(AgentLoggingMixin):
                     action=str(value("action")) if value("action") is not None else "",
                     kind=str(value("type")) if value("type") is not None else "",
                     enabled=value("enabled") if value("enabled") is not None else None,
+                    weight=float(value("weight")) if value("weight") is not None else None,
                     expression=value("expression") if value("expression") is not None else None,
                     class_name=value("class_name") if value("class_name") is not None else None,
+                    schedule_timezone=value("schedule.timezone"),
+                    schedule_windows=value("schedule.windows"),
+                    allowed_regimes=[str(r) for r in raw_allowed] if isinstance(raw_allowed, list) else None,
+                    regime_weights=(
+                        {str(k): float(v) for k, v in raw_regime_weights.items()}
+                        if isinstance(raw_regime_weights, dict)
+                        else None
+                    ),
                 )
             )
         return sorted(cards, key=lambda card: card.name)
@@ -322,6 +375,48 @@ class ConfigurationService(AgentLoggingMixin):
             )
         )
 
+    def _apply_structural_change(
+            self,
+            patched_config: dict,
+            change: ConfigChange,
+            errors: List[str],
+    ) -> bool:
+        asset_symbol, strategy_name = ConfigurationSchema.parse_strategy_path(change.path)
+        if asset_symbol is None:
+            errors.append(
+                f"Operation '{change.operation}' is only supported on strategy paths "
+                f"('assets.<SYMBOL>.strategies' or 'assets.<SYMBOL>.strategies.<NAME>'), got '{change.path}'."
+            )
+            return False
+
+        if change.operation == "add":
+            if not isinstance(change.new_value, dict):
+                errors.append(f"Add operation on '{change.path}' requires a strategy object dict as new_value.")
+                return False
+            payload = dict(change.new_value)
+            if strategy_name and "name" not in payload:
+                payload["name"] = strategy_name
+            ok, err = ConfigurationSchema.add_strategy(patched_config, asset_symbol, payload)
+            if not ok:
+                errors.append(err)
+                return False
+            return True
+
+        if change.operation == "remove":
+            if not strategy_name:
+                errors.append(
+                    f"Remove operation requires a strategy name in path 'assets.<SYMBOL>.strategies.<NAME>', "
+                    f"got '{change.path}'."
+                )
+                return False
+            ok, err = ConfigurationSchema.remove_strategy(patched_config, asset_symbol, strategy_name)
+            if not ok:
+                errors.append(err)
+                return False
+            return True
+
+        return False
+
     def _apply_changes_to_patch(
             self,
             raw_config: dict,
@@ -334,6 +429,11 @@ class ConfigurationService(AgentLoggingMixin):
         applied_changes: List[ConfigChange] = []
 
         for change in changes:
+            if change.operation in ("add", "remove"):
+                if self._apply_structural_change(patched_config, change, errors):
+                    applied_changes.append(change)
+                continue
+
             field = catalog_by_path.get(change.path)
             if field is None:
                 errors.append(f"Unknown configuration path: {change.path}")
@@ -545,6 +645,44 @@ class ConfigurationService(AgentLoggingMixin):
             self._check_consensus_noop_warning(raw_config, patched_config, change, warnings)
             self._check_strategy_expression_warnings(patched_config, change, warnings)
 
+    def _validate_resolved_strategies(
+            self,
+            validated_config: TradingConfig,
+            applied_changes: List[ConfigChange],
+            errors: List[str],
+            warnings: List[str],
+    ) -> None:
+        touched_assets: set[str] = set()
+        for change in applied_changes:
+            parts = change.path.split(".")
+            if len(parts) >= 3 and parts[0] == "assets" and parts[2] == "strategies":
+                touched_assets.add(parts[1])
+
+        if not touched_assets:
+            return
+
+        registry = self.get_strategy_registry()
+        for asset in validated_config.assets:
+            if asset.ticker_symbol not in touched_assets:
+                continue
+            enabled_actions: set[TradeAction] = set()
+            for entry in asset.strategies or []:
+                try:
+                    resolved = StrategyResolver._resolve_entry(entry, registry, asset)  # pylint: disable=protected-access
+                    if entry.enabled and resolved.action is not None:
+                        enabled_actions.add(resolved.action)
+                except ValueError as exc:
+                    errors.append(str(exc))
+
+            if TradeAction.BUY not in enabled_actions:
+                warnings.append(
+                    f"Asset '{asset.ticker_symbol}' has no enabled BUY strategies after this proposal."
+                )
+            if TradeAction.SELL not in enabled_actions:
+                warnings.append(
+                    f"Asset '{asset.ticker_symbol}' has no enabled SELL strategies after this proposal."
+                )
+
     def validate_proposal(self, proposal: ConfigurationProposal) -> ValidationResult:
         if not proposal.changes:
             return ValidationResult.failed(["Proposal contains no changes."])
@@ -564,6 +702,7 @@ class ConfigurationService(AgentLoggingMixin):
                 raw_config, patched_config, applied_changes, errors, warnings
             )
             if validated_config is not None:
+                self._validate_resolved_strategies(validated_config, applied_changes, errors, warnings)
                 self._normalize_change_values(validated_config, applied_changes)
             elif not errors:
                 warnings.append(
@@ -598,6 +737,11 @@ class ConfigurationService(AgentLoggingMixin):
         warnings: List[str] = []
 
         for change in proposal.changes:
+            if change.operation in ("add", "remove"):
+                structural_errors: List[str] = []
+                self._apply_structural_change(patched_config, change, structural_errors)
+                warnings.extend(structural_errors)
+                continue
             current_value = ConfigurationSchema.get_value(raw_config, change.path)
             self._reconcile_old_value(
                 current_value,
@@ -618,8 +762,9 @@ class ConfigurationService(AgentLoggingMixin):
             )
             return patched_config, warnings
 
-        self._normalize_change_values(validated_config, proposal.changes)
-        for change in proposal.changes:
+        set_changes = [c for c in proposal.changes if c.operation == "set"]
+        self._normalize_change_values(validated_config, set_changes)
+        for change in set_changes:
             ConfigurationSchema.set_value(
                 patched_config, change.path, change.new_value, allow_create=True
             )
