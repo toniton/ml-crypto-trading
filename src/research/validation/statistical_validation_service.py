@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
+import numpy as np
+
 from api.interfaces.research import (
     DeflatedSharpeResult,
     PboResult,
@@ -50,13 +52,16 @@ class StatisticalValidationService:
         source_run_id: Optional[str] = None,
     ) -> StatisticalValidationReport:
         """Run full statistical validation (inference, DSR, PBO, placebos) on a return series."""
-        if len(returns) < ReturnSeriesInference.MIN_OBSERVATIONS:
+        finite_arr = np.asarray(returns, dtype=np.float64)
+        finite_arr = finite_arr[np.isfinite(finite_arr)]
+        finite_count = int(finite_arr.size)
+        if finite_count < ReturnSeriesInference.MIN_OBSERVATIONS:
             return StatisticalValidationReport(
                 ticker_symbol=ticker_symbol,
                 source_run_id=source_run_id,
                 status="INSUFFICIENT_DATA",
                 assessment=(
-                    f"Only {len(returns)} return observation(s) available; at least "
+                    f"Only {finite_count} finite return observation(s) available; at least "
                     f"{ReturnSeriesInference.MIN_OBSERVATIONS} are required for statistical inference."
                 ),
                 outstanding_requirements=[
@@ -64,7 +69,7 @@ class StatisticalValidationService:
                 ],
             )
 
-        inference = self._inference.evaluate(returns)
+        inference = self._inference.evaluate(finite_arr)
         dsr = self._dsr.calculate(
             inference=inference,
             raw_trials=raw_trials,

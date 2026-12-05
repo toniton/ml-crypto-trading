@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from statistics import NormalDist
 from typing import Sequence
 
 import numpy as np
@@ -25,7 +24,6 @@ class ReturnSeriesInference:
         self._periods_per_year = float(periods_per_year)
         self._bootstrap_samples = max(50, int(bootstrap_samples))
         self._seed = int(seed)
-        self._normal = NormalDist()
 
     def evaluate(self, returns: Sequence[float]) -> ReturnInferenceResult:
         """Compute Sharpe, autocorrelation-adjusted SE/t/p, moments, and block-bootstrap CIs."""
@@ -55,7 +53,8 @@ class ReturnSeriesInference:
 
         mean_se = (std * math.sqrt(max(1.0, newey_west_ratio))) / math.sqrt(float(n)) if std > 1e-12 else 0.0
         t_stat = mean / mean_se if mean_se > 1e-12 else 0.0
-        p_val = 2.0 * (1.0 - self._normal.cdf(abs(t_stat)))
+        df = max(1.0, eff_n - 1.0)
+        p_val = self._two_sided_student_t_p_value(t_stat, df)
 
         max_dd_pct = self._max_drawdown_pct(arr)
         sharpe_ci, mean_ci, dd_ci = self._stationary_block_bootstrap(arr, lag1_rho, ann_factor)
@@ -75,6 +74,73 @@ class ReturnSeriesInference:
             max_drawdown_pct=round(max_dd_pct, 4),
             max_drawdown_ci=dd_ci,
         )
+
+    @classmethod
+    def _two_sided_student_t_p_value(cls, t_stat: float, df: float) -> float:
+        """Exact two-sided Student-t p-value via regularized incomplete beta I_x(df/2, 1/2)."""
+        abs_t = abs(float(t_stat))
+        if abs_t <= 0.0:
+            return 1.0
+        if not math.isfinite(abs_t):
+            return 0.0
+        x = df / (df + abs_t * abs_t)
+        return max(0.0, min(1.0, cls._regularized_incomplete_beta(x, 0.5 * df, 0.5)))
+
+    @classmethod
+    def _regularized_incomplete_beta(cls, x: float, a: float, b: float) -> float:
+        if x <= 0.0:
+            return 0.0
+        if x >= 1.0:
+            return 1.0
+        log_bt = (
+            math.lgamma(a + b)
+            - math.lgamma(a)
+            - math.lgamma(b)
+            + a * math.log(x)
+            + b * math.log(1.0 - x)
+        )
+        bt = math.exp(log_bt)
+        if x < (a + 1.0) / (a + b + 2.0):
+            return bt * cls._beta_cf(x, a, b) / a
+        return 1.0 - bt * cls._beta_cf(1.0 - x, b, a) / b
+
+    @staticmethod
+    def _beta_cf(x: float, a: float, b: float) -> float:
+        tiny = 1e-30
+        qab = a + b
+        qap = a + 1.0
+        qam = a - 1.0
+        c = 1.0
+        d = 1.0 - qab * x / qap
+        if abs(d) < tiny:
+            d = tiny
+        d = 1.0 / d
+        h = d
+        for m in range(1, 201):
+            m2 = 2 * m
+            aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+            d = 1.0 + aa * d
+            if abs(d) < tiny:
+                d = tiny
+            c = 1.0 + aa / c
+            if abs(c) < tiny:
+                c = tiny
+            d = 1.0 / d
+            h *= d * c
+
+            aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+            d = 1.0 + aa * d
+            if abs(d) < tiny:
+                d = tiny
+            c = 1.0 + aa / c
+            if abs(c) < tiny:
+                c = tiny
+            d = 1.0 / d
+            delta = d * c
+            h *= delta
+            if abs(delta - 1.0) < 1e-12:
+                break
+        return h
 
     @staticmethod
     def _compute_moments(arr: np.ndarray, mean: float, std: float) -> tuple[float, float]:
