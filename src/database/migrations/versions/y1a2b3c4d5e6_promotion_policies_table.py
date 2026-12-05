@@ -25,10 +25,11 @@ def upgrade() -> None:
 
     op.create_table(
         "promotion_policies",
-        sa.Column("id", sa.String(length=64), primary_key=True),
+        sa.Column("id", sa.String(length=64), primary_key=True, nullable=False),
         sa.Column(
             "user_id",
             sa.String(length=64),
+            primary_key=True,
             nullable=False,
             server_default="default",
         ),

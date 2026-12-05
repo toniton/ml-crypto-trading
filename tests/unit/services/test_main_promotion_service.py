@@ -102,7 +102,16 @@ class TestMainPromotionService:
                 config_hash=self.config_hash,
                 decision=GateDecision.PASS.value,
                 summary_metrics={"net_return_pct": 5.0, "executed_trades": 8},
-                report_payload={},
+                report_payload={
+                    "baseline_comparison": {
+                        "baseline_available": True,
+                        "baseline_net_return_pct": 2.0,
+                    },
+                    "operational_diagnostics": {
+                        "telemetry_available": True,
+                        "runtime_errors_count": 0,
+                    },
+                },
             )
 
         self.mock_vcs = MagicMock()
@@ -213,3 +222,52 @@ class TestMainPromotionService:
         )
 
         assert res.json()[0]["event_type"] == "PROMOTED_TO_MAIN"
+
+    def test_partial_report_identifiers_rejected(self):
+        req = PromoteToMainRequest(
+            idempotency_key="key_partial_01",
+            experiment_id="exp_btc",
+            candidate_id="cand_trend",
+            report_id="rep_pass_01",
+            run_id=None,
+            approver="alice@rio.trade",
+        )
+        with pytest.raises(ValueError, match="provided together"):
+            self.service.preview_promotion(req)
+
+    def test_missing_baseline_and_telemetry_is_inconclusive_not_fabricated(self):
+        report = {
+            "decision": GateDecision.PASS.value,
+            "summary_metrics": {"net_return_pct": 5.0, "executed_trades": 8},
+            "report_payload": {"operational_diagnostics": {"runtime_errors_count": 0}},
+        }
+        gate_b = self.service._evaluate_report_against_policy(report, PromotionPolicy())
+        assert gate_b.decision == GateDecision.INCONCLUSIVE
+
+    def test_promotion_policy_repository_isolates_tenants_on_default_id(self):
+        from src.database.dao.promotion_policy_dao import PromotionPolicyDao
+        from src.database.repositories.providers.postgres_promotion_repository import (
+            PostgresPromotionPolicyRepository,
+        )
+        from src.database.tenant_context import TenantContext
+
+        PromotionPolicyDao.__table__.create(self.engine, checkfirst=True)
+        base_policy = PromotionPolicy().to_config().model_dump(mode="json")
+        with TenantContext.scope("tenant-a"):
+            with self.db_manager.get_unit_of_work() as uow:
+                repo = uow.get_repository(PostgresPromotionPolicyRepository)
+                repo.save_policy({**base_policy, "policy_id": "default", "min_trades": 11})
+
+        with TenantContext.scope("tenant-b"):
+            with self.db_manager.get_unit_of_work() as uow:
+                repo = uow.get_repository(PostgresPromotionPolicyRepository)
+                repo.save_policy({**base_policy, "policy_id": "default", "min_trades": 22})
+                loaded_b = repo.get_policy("default")
+
+        with TenantContext.scope("tenant-a"):
+            with self.db_manager.get_unit_of_work() as uow:
+                repo = uow.get_repository(PostgresPromotionPolicyRepository)
+                loaded_a = repo.get_policy("default")
+
+        assert loaded_a is not None and loaded_a["min_trades"] == 11
+        assert loaded_b is not None and loaded_b["min_trades"] == 22

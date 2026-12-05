@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String, func
 
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
+from src.database.tenant_context import TenantContext
 
 
 class PromotionPolicyDao(SqlAlchemyDatabaseManager.BaseTableModel):
@@ -11,6 +12,12 @@ class PromotionPolicyDao(SqlAlchemyDatabaseManager.BaseTableModel):
     __tablename__ = "promotion_policies"
 
     id = Column(String(64), primary_key=True)
+    user_id = Column(
+        String(64),
+        primary_key=True,
+        nullable=False,
+        default=TenantContext.get_current_tenant_id,
+    )
     require_prior_backtest = Column(Boolean, nullable=False, default=True)
     require_paper_simulation = Column(Boolean, nullable=False, default=True)
     default_simulation_duration_minutes = Column(Integer, nullable=False, default=1440)

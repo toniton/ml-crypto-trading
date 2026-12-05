@@ -4,6 +4,7 @@ from typing import Any, List, Optional, cast
 
 from src.database.dao.promotion_audit_event_dao import PromotionAuditEventDao
 from src.database.dao.promotion_policy_dao import PromotionPolicyDao
+from src.database.tenant_context import TenantContext
 from src.database.dao.promotion_record_dao import PromotionRecordDao
 from src.database.dao.simulated_run_dao import SimulatedRunDao
 from src.database.dao.simulation_report_dao import SimulationReportDao
@@ -534,9 +535,13 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
         return entity
 
     def get(self, entity_id: str) -> Optional[PromotionPolicyDao]:
+        tenant_id = TenantContext.get_current_tenant_id()
         row = (
             self.database_session.query(PromotionPolicyDao)
-            .filter(PromotionPolicyDao.id == entity_id)
+            .filter(
+                PromotionPolicyDao.user_id == tenant_id,
+                PromotionPolicyDao.id == entity_id,
+            )
             .first()
         )
         return cast(Optional[PromotionPolicyDao], row)
@@ -552,18 +557,26 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
         self.save(entity)
 
     def get_policy(self, policy_id: str = "default") -> Optional[dict[str, Any]]:
+        tenant_id = TenantContext.get_current_tenant_id()
         row = (
             self.database_session.query(PromotionPolicyDao)
-            .filter(PromotionPolicyDao.id == policy_id)
+            .filter(
+                PromotionPolicyDao.user_id == tenant_id,
+                PromotionPolicyDao.id == policy_id,
+            )
             .first()
         )
         return self._to_dict(row) if row else None
 
     def save_policy(self, policy_data: dict[str, Any]) -> dict[str, Any]:
+        tenant_id = TenantContext.get_current_tenant_id()
         policy_id = str(policy_data.get("policy_id") or "default")
         existing = (
             self.database_session.query(PromotionPolicyDao)
-            .filter(PromotionPolicyDao.id == policy_id)
+            .filter(
+                PromotionPolicyDao.user_id == tenant_id,
+                PromotionPolicyDao.id == policy_id,
+            )
             .first()
         )
         if existing:
@@ -591,6 +604,7 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
         else:
             target = PromotionPolicyDao(
                 id=policy_id,
+                user_id=tenant_id,
                 require_prior_backtest=bool(policy_data["require_prior_backtest"]),
                 require_paper_simulation=bool(
                     policy_data["require_paper_simulation"]
