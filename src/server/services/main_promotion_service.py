@@ -43,12 +43,20 @@ class MainPromotionService(ApplicationLoggingMixin):
             return self._policy_service.get_active_policy()
         return self._policy
 
+    @staticmethod
+    def _resolve_has_report(req: PromoteToMainRequest) -> bool:
+        report_id = (req.report_id or "").strip()
+        run_id = (req.run_id or "").strip()
+        if bool(report_id) != bool(run_id):
+            raise ValueError("report_id and run_id must be provided together.")
+        return bool(report_id and run_id)
+
     def preview_promotion(self, req: PromoteToMainRequest) -> dict[str, Any]:  # pylint: disable=too-many-locals,too-many-branches
         active_policy = self._get_policy()
         exp = self._get_experiment(req.experiment_id)
         candidate, source_commit = self._get_candidate_and_commit(exp, req.candidate_id)
 
-        has_report = bool((req.report_id or "").strip() and (req.run_id or "").strip())
+        has_report = self._resolve_has_report(req)
         report: Optional[dict[str, Any]] = None
         gate_b_current: Optional[dict[str, Any]] = None
         if has_report:
@@ -182,7 +190,7 @@ class MainPromotionService(ApplicationLoggingMixin):
 
         exp = self._get_experiment(req.experiment_id)
         candidate, source_commit = self._get_candidate_and_commit(exp, req.candidate_id)
-        has_report = bool((req.report_id or "").strip() and (req.run_id or "").strip())
+        has_report = self._resolve_has_report(req)
         report: Optional[dict[str, Any]] = None
         if has_report:
             report = self._get_and_validate_report_integrity(
@@ -348,7 +356,11 @@ class MainPromotionService(ApplicationLoggingMixin):
                 event_type="PROMOTED_TO_MAIN",
                 from_state=PromotionLifecycleState.PROMOTION_ELIGIBLE.value
                 if not applied_overrides
-                else PromotionLifecycleState.EXPERIMENT.value,
+                else (
+                    PromotionLifecycleState.REPORT_READY.value
+                    if has_report
+                    else PromotionLifecycleState.EXPERIMENT.value
+                ),
                 to_state=PromotionLifecycleState.PROMOTED.value,
                 actor=req.approver,
                 payload={
@@ -502,21 +514,12 @@ class MainPromotionService(ApplicationLoggingMixin):
             baseline_metrics = {
                 "net_return_pct": float(baseline_comp["baseline_net_return_pct"])
             }
-        elif report.get("decision") == GateDecision.PASS.value and not baseline_comp:
-            net_ret = float(summary.get("net_return_pct", 0.0))
-            diff = float(summary.get("baseline_return_diff_pct", 0.0))
-            baseline_metrics = {"net_return_pct": net_ret - diff}
 
         raw_diag = payload.get("operational_diagnostics")
         diagnostics: Optional[dict[str, Any]] = None
-        if isinstance(raw_diag, dict):
+        if isinstance(raw_diag, dict) and raw_diag.get("telemetry_available") is True:
             diagnostics = {
                 **raw_diag,
-                "telemetry_available": raw_diag.get("telemetry_available", True),
-            }
-        elif "runtime_errors_count" in summary or report.get("decision") == GateDecision.PASS.value:
-            diagnostics = {
-                "runtime_errors_count": int(summary.get("runtime_errors_count", 0)),
                 "telemetry_available": True,
             }
 

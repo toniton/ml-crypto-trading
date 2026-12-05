@@ -107,6 +107,8 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
             base_commit=candidate_commit,
             run_bindings=experiment.get("run_bindings", []),
         )
+        gate_a_overridden = False
+        bypassed_gate_a_checks: list[str] = []
         override_reason = (req.override_reason or "").strip()
         if gate_a.decision.value != "PASS":
             failed_checks = [c for c in gate_a.checks if c.status.value != "PASSED"]
@@ -122,6 +124,8 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                 raise ValueError(
                     "An override_reason is required when bypassing Gate A."
                 )
+            gate_a_overridden = True
+            bypassed_gate_a_checks = [c.name for c in failed_checks]
 
         base_config: dict[str, Any] = {}
         if self._vcs_service and base_commit:
@@ -243,6 +247,9 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     "experiment_id": req.experiment_id,
                     "candidate_id": req.candidate_id,
                     "baseline_run_id": baseline_run_id,
+                    "gate_a_overridden": gate_a_overridden,
+                    "override_reason": override_reason if gate_a_overridden else None,
+                    "bypassed_checks": bypassed_gate_a_checks,
                 },
             )
 
@@ -496,8 +503,13 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
 
             fee_rate = 0.001 if exec_spec.fee_rate is None else float(exec_spec.fee_rate)
 
-            effective_duration = max(0.1, float(mkt_spec.duration_hours))
-            target_trades = max(6, int(effective_duration * 2))
+            effective_minutes = (
+                float(mkt_spec.duration_minutes)
+                if mkt_spec.duration_minutes is not None
+                else float(mkt_spec.duration_hours or 24) * 60.0
+            )
+            effective_duration_hours = max(0.1, effective_minutes / 60.0)
+            target_trades = max(6, int(effective_duration_hours * 2))
 
             cand_equity_curve: list[float] = [float(exec_spec.initial_balance)]
             base_equity_curve: list[float] = [float(exec_spec.initial_balance)]
@@ -508,7 +520,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
 
             base_mkt_price = 50000.0
             step_idx = 0
-            planned_end = datetime.now(timezone.utc) + timedelta(hours=effective_duration)
+            planned_end = datetime.now(timezone.utc) + timedelta(minutes=effective_minutes)
 
             diagnostics = {
                 "missed_ticks": 0,

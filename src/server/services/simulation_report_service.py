@@ -51,6 +51,11 @@ class SimulationReportService(ApplicationLoggingMixin):
                 raise ValueError(f"Simulated run '{run_id}' not found.")
 
         diagnostics = operational_diagnostics or {}
+        telemetry_available = (
+            bool(operational_diagnostics.get("telemetry_available", True))
+            if operational_diagnostics is not None
+            else False
+        )
         runtime_errors = int(diagnostics.get("runtime_errors_count", 0))
 
         summary = self._calculate_metrics(trades, equity_curve, runtime_errors)
@@ -92,6 +97,7 @@ class SimulationReportService(ApplicationLoggingMixin):
             },
             "strategy_attribution": self._calculate_strategy_attribution(trades),
             "operational_diagnostics": {
+                "telemetry_available": telemetry_available,
                 "missed_ticks": diagnostics.get("missed_ticks", 0),
                 "order_simulation_failures": diagnostics.get("order_simulation_failures", 0),
                 "runtime_errors_count": runtime_errors,
