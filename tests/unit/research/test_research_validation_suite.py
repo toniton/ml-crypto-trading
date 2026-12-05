@@ -281,3 +281,32 @@ class TestDriftClassifierAndTool:
         report = svc.validate("BTC_USD", [0.01, 0.02, float("nan"), 0.03, 0.01])
         assert report.status == "INSUFFICIENT_DATA"
         assert "4 finite return observation" in report.assessment
+
+    def test_pbo_large_num_blocks_samples_without_materializing_all_splits(self) -> None:
+        from src.research.validation.pbo_calculator import PboCalculator
+        rng = np.random.default_rng(123)
+        matrix = rng.normal(0.001, 0.01, size=(120, 4))
+        calc = PboCalculator(num_blocks=30, max_splits=32, seed=7)
+        result = calc.calculate(matrix)
+        assert result.available is True
+        assert result.num_blocks == 30
+        assert result.num_splits == 32
+
+    def test_pbo_identical_trials_use_average_rank_and_avoid_false_100pct_pbo(self) -> None:
+        from src.research.validation.pbo_calculator import PboCalculator
+        rng = np.random.default_rng(42)
+        col = rng.normal(0.002, 0.01, size=48)
+        matrix = np.column_stack([col, col, col, col])
+        result = PboCalculator(num_blocks=8, max_splits=32, seed=7).calculate(matrix)
+        assert result.available is True
+        assert result.pbo == 0.0
+
+    def test_placebo_runner_falls_back_when_market_or_positions_contain_non_finite(self) -> None:
+        from src.research.validation.placebo_test_runner import PlaceboTestRunner
+        runner = PlaceboTestRunner(placebo_count=20, seed=7)
+        strat = [0.01, -0.005, 0.02, 0.015, -0.01, 0.008, 0.012, 0.004, 0.009, 0.011]
+        mkt = [0.01, float("nan"), 0.02, 0.015, -0.01, 0.008, 0.012, 0.004, 0.009, 0.011]
+        pos = [1.0] * 10
+        res = runner.run(strat, market_returns=mkt, positions=pos)
+        assert res.available is True
+        assert "block sign-flip" in res.note
