@@ -310,3 +310,15 @@ class TestDriftClassifierAndTool:
         res = runner.run(strat, market_returns=mkt, positions=pos)
         assert res.available is True
         assert "block sign-flip" in res.note
+
+    def test_robustness_analyzer_normalizes_negative_sell_slippage_to_positive_cost(self) -> None:
+        from src.research.robustness.robustness_analyzer import RobustnessAnalyzer
+        trades = [
+            _make_trade(i, gross_pnl=10.0, fees=1.0, slippage=-2.0)
+            for i in range(6)
+        ]
+        report = RobustnessAnalyzer().analyze(
+            trades, initial_balance=1000.0
+        )
+        returns = [pt.net_return_pct for pt in report.cost_stress]
+        assert returns[0] > returns[1] > returns[2]
