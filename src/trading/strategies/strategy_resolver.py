@@ -85,6 +85,9 @@ class StrategyResolver:
         allowed_regimes = entry.allowed_regimes
         if allowed_regimes is None and predefined is not None:
             allowed_regimes = predefined.allowed_regimes
+        regime_weights = entry.regime_weights
+        if regime_weights is None and predefined is not None:
+            regime_weights = predefined.regime_weights
         strategy = ExpressionStrategy(
             StrategyConfig(
                 name=entry.name,
@@ -95,6 +98,7 @@ class StrategyResolver:
                 schedule=entry.schedule,
                 enabled=entry.enabled,
                 allowed_regimes=allowed_regimes,
+                regime_weights=regime_weights,
             )
         )
         cls._bind_to_asset(strategy, asset)
@@ -115,6 +119,9 @@ class StrategyResolver:
         strategy.enabled = entry.enabled
         strategy.allowed_regimes = (
             frozenset(entry.allowed_regimes) if entry.allowed_regimes else None
+        )
+        strategy.regime_weights = (
+            dict(entry.regime_weights) if entry.regime_weights is not None else None
         )
         if entry.action is not None and entry.action != strategy.action:
             raise ValueError(

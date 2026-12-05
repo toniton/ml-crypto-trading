@@ -19,6 +19,7 @@ class TradingStrategy(abc.ABC, metaclass=abc.ABCMeta):
             schedule: Any | None = None,
             enabled: bool = True,
             allowed_regimes: Iterable[MarketRegime] | None = None,
+            regime_weights: dict[MarketRegime, float] | None = None,
     ):
         self.action: TradeAction | None = None
         self.ticker_symbols: set[str] | None = set(ticker_symbols) if ticker_symbols is not None else None
@@ -27,6 +28,9 @@ class TradingStrategy(abc.ABC, metaclass=abc.ABCMeta):
         self.enabled: bool = enabled
         self.allowed_regimes: frozenset[MarketRegime] | None = (
             frozenset(allowed_regimes) if allowed_regimes else None
+        )
+        self.regime_weights: dict[MarketRegime, float] | None = (
+            dict(regime_weights) if regime_weights is not None else None
         )
 
     @property
@@ -42,3 +46,19 @@ class TradingStrategy(abc.ABC, metaclass=abc.ABCMeta):
             candles: list[Candle]
     ):
         raise NotImplementedError()
+
+    def evaluate_with_reason(
+            self,
+            trade_action: TradeAction,
+            ticker_symbol: str,
+            trading_context: TradingContext,
+            market_data: MarketData,
+            candles: list[Candle],
+    ) -> tuple[bool, str | None]:
+        """Evaluate quorum vote and return an optional rejection reason when False."""
+        vote = bool(
+            self.get_quorum(
+                trade_action, ticker_symbol, trading_context, market_data, candles
+            )
+        )
+        return (True, None) if vote else (False, "Condition not met")
