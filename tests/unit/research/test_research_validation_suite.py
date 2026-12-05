@@ -259,3 +259,25 @@ class TestDriftClassifierAndTool:
         output = tool._run("BTC_USD")
         assert "Strategy Research Report [BTC_USD]" in output
         assert "Deflated Sharpe Ratio" in output
+
+    def test_student_t_p_value_matches_finite_sample_critical_values(self) -> None:
+        from src.research.validation.return_series_inference import ReturnSeriesInference
+        assert abs(ReturnSeriesInference._two_sided_student_t_p_value(2.776445, 4.0) - 0.05) < 1e-5
+        assert abs(ReturnSeriesInference._two_sided_student_t_p_value(2.228139, 10.0) - 0.05) < 1e-5
+
+    def test_placebo_runner_falls_back_when_market_length_mismatches_strategy(self) -> None:
+        from src.research.validation.placebo_test_runner import PlaceboTestRunner
+        runner = PlaceboTestRunner(placebo_count=20, seed=7)
+        strat = [0.01, -0.005, 0.02, 0.015, -0.01, 0.008, 0.012, 0.004, 0.009, 0.011]
+        mkt = [0.005] * 25
+        pos = [1.0] * 25
+        res = runner.run(strat, market_returns=mkt, positions=pos)
+        assert res.available is True
+        assert "block sign-flip" in res.note
+
+    def test_validation_service_returns_insufficient_data_when_nans_reduce_finite_count(self) -> None:
+        from src.research.validation.statistical_validation_service import StatisticalValidationService
+        svc = StatisticalValidationService(bootstrap_samples=50, placebo_count=20, seed=7)
+        report = svc.validate("BTC_USD", [0.01, 0.02, float("nan"), 0.03, 0.01])
+        assert report.status == "INSUFFICIENT_DATA"
+        assert "4 finite return observation" in report.assessment
