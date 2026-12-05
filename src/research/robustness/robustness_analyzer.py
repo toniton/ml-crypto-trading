@@ -31,7 +31,10 @@ class RobustnessAnalyzer:
 
         balance = max(1.0, float(initial_balance))
         gross_pnls = np.array([float(t.gross_pnl) for t in trades], dtype=np.float64)
-        base_costs = np.array([float(t.fees) + float(t.slippage) for t in trades], dtype=np.float64)
+        base_costs = np.array(
+            [abs(float(t.fees)) + abs(float(t.slippage)) for t in trades],
+            dtype=np.float64,
+        )
         base_fees = np.array([float(t.fees) for t in trades], dtype=np.float64)
 
         stress_points: list[CostStressPoint] = []
