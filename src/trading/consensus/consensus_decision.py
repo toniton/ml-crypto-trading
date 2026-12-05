@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from api.interfaces.trade_action import TradeAction
 
 QUORUM_MARGIN_PRECISION = 6
+QUORUM_FLOAT_EPSILON = 1e-12
 
 
 @dataclass(frozen=True)
@@ -59,15 +60,17 @@ class ConsensusDecision:
         return self.factor / (1.0 + self.factor)
 
     @property
-    def quorum_margin(self) -> float:
+    def _raw_quorum_margin(self) -> float:
         if self.total_weight > 0:
-            raw_margin = self.weighted_true_count - self.factor * self.weighted_false_count
-        else:
-            raw_margin = float(self.true_count - self.factor * (self.total - self.true_count))
-        return round(raw_margin, QUORUM_MARGIN_PRECISION) + 0.0
+            return self.weighted_true_count - self.factor * self.weighted_false_count
+        return float(self.true_count - self.factor * (self.total - self.true_count))
+
+    @property
+    def quorum_margin(self) -> float:
+        return round(self._raw_quorum_margin, QUORUM_MARGIN_PRECISION) + 0.0
 
     @property
     def quorum(self) -> bool:
         if self.total_weight > 0:
-            return self.weighted_true_count > 0 and self.quorum_margin >= 0
-        return self.total > 0 and self.quorum_margin >= 0
+            return self.weighted_true_count > 0 and self._raw_quorum_margin >= -QUORUM_FLOAT_EPSILON
+        return self.total > 0 and self._raw_quorum_margin >= -QUORUM_FLOAT_EPSILON

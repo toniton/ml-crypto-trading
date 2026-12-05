@@ -218,6 +218,15 @@ class ConsensusManager(ApplicationLoggingMixin):
             strategy.schedule, timestamp
         ):
             return "OUTSIDE_SCHEDULE"
+        resolved = StrategyWeightResolver._coerce_regime(active_regime)
+        if (
+            resolved is not None
+            and resolved is not MarketRegime.UNKNOWN
+            and strategy.regime_weights is not None
+            and resolved in strategy.regime_weights
+            and strategy.regime_weights[resolved] <= 0.0
+        ):
+            return f"REGIME_WEIGHT_ZERO (regime={resolved.value})"
         return None
 
     def _publish_evaluated_event(

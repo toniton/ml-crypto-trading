@@ -544,7 +544,7 @@ class StrategyOptimizer:
 
             base_weight = float(strat.get("weight", 1.0))
             regime_metrics = by_strategy_regime[sname]
-            proposed_weights: dict[str, float] = {}
+            proposed_weights: dict[str, float] = dict(strat.get("regime_weights") or {})
             profitable_regimes: list[str] = []
             losing_regimes: list[str] = []
             rationales: list[str] = []

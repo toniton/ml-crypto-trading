@@ -153,7 +153,7 @@ class OptimizerProposalBuilder:
         regimes_covered = sorted({
             regime
             for trade in trades
-            for regime in (trade.entry_regime or trade.exit_regime,)
+            for regime in (trade.entry_regime, trade.exit_regime)
             if regime and regime != "UNKNOWN"
         })
 

@@ -373,3 +373,16 @@ class TestConsensusWeightsAndSchedules:
         assert decision.strategy_rejections["FailingExprBuy"] == "Condition failed: close < 50"
         assert decision.strategy_rejections["OffScheduleBuy"] == "OUTSIDE_SCHEDULE"
         assert "REGIME_NOT_ALLOWED" in decision.strategy_rejections["TrendingOnlyBuy"]
+
+    def test_quorum_uses_unrounded_margin_for_tiny_negative_values(self):
+        from src.trading.consensus.consensus_decision import ConsensusDecision
+
+        decision = ConsensusDecision(
+            trade_action=TradeAction.BUY,
+            ticker_symbol="BTC_USD",
+            votes={"a": True, "b": False},
+            weights={"a": 0.9999996, "b": 1.0},
+            factor=1.0,
+        )
+        assert decision.quorum_margin == 0.0
+        assert decision.quorum is False
