@@ -62,6 +62,15 @@ class ResearchReportTool(BaseTool, ApplicationLoggingMixin):
             cap = report.capacity.max_practical_capital
             cap_str = f"${cap:,.0f}" if cap is not None else "None met Sharpe floor"
             lines.append(f"  Max practical capital: {cap_str}")
+        if report.drift_classification is not None:
+            drift = report.drift_classification
+            categories = ", ".join(category.value for category in drift.categories) or "none"
+            lines.append(
+                f"  Drift: {'detected' if drift.drifted else 'not detected'} "
+                f"(categories={categories})"
+            )
+            for finding in drift.findings:
+                lines.append(f"    - [{finding.severity}] {finding.summary}")
         if report.outstanding_requirements:
             lines.append("  Outstanding requirements:")
             for req in report.outstanding_requirements:

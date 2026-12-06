@@ -64,10 +64,17 @@ class ResearchReportService(ApplicationLoggingMixin):
         capital_tiers: Optional[Sequence[float]] = None,
     ) -> StrategyResearchReport:
         """Build a full StrategyResearchReport for the given asset symbol."""
+        requested_commit = commit_hash.strip() if commit_hash else None
         primary_result, trial_matrix, raw_trials, validated_commit = self._load_backtest_evidence(
-            ticker_symbol, experiment_id
+            ticker_symbol,
+            experiment_id,
+            commit_hash=requested_commit,
         )
-        running_commit = commit_hash or self._resolve_running_commit()
+        running_commit = (
+            validated_commit
+            if requested_commit and validated_commit
+            else (requested_commit or self._resolve_running_commit())
+        )
         live_trades = self._load_live_trades(ticker_symbol)
 
         if primary_result is None:
@@ -185,7 +192,9 @@ class ResearchReportService(ApplicationLoggingMixin):
         self,
         ticker_symbol: str,
         experiment_id: Optional[str],
+        commit_hash: Optional[str] = None,
     ) -> tuple[Optional[BacktestResult], Optional[list[list[float]]], int, Optional[str]]:
+        strict_commit = commit_hash.strip() if commit_hash else None
         with self._db_manager.get_unit_of_work() as uow:
             bt_repo = uow.get_repository(PostgresBacktestRepository)
             exp_repo = uow.get_repository(PostgresExperimentRepository)
@@ -200,11 +209,19 @@ class ResearchReportService(ApplicationLoggingMixin):
             else:
                 exps = [
                     e for e in exp_repo.list_experiments(limit=self.SESSION_SCAN_LIMIT)
-                    if self._tickers_match(e.get("ticker_symbol"), ticker_symbol)
+                    if (
+                        self._tickers_match(e.get("ticker_symbol"), ticker_symbol)
+                        and e.get("status") == "COMPLETED"
+                        and self._commit_matches(e.get("base_commit_hash"), strict_commit)
+                    )
                 ]
-                exp = next((e for e in exps if e.get("status") == "COMPLETED"), None)
+                exp = exps[0] if exps else None
 
-            if exp:
+            if (
+                exp
+                and exp.get("status") == "COMPLETED"
+                and self._commit_matches(exp.get("base_commit_hash"), strict_commit)
+            ):
                 validated_commit = exp.get("base_commit_hash")
                 bindings = exp.get("run_bindings") or []
                 raw_trials = max(1, len(bindings))
@@ -221,6 +238,7 @@ class ResearchReportService(ApplicationLoggingMixin):
                     if (
                         session.status == ExecutionStatus.COMPLETED
                         and self._tickers_match(session.ticker_symbol, ticker_symbol)
+                        and self._commit_matches(session.commit_hash, strict_commit)
                     ):
                         res = bt_repo.get_result(session.id)
                         if res is not None:
@@ -234,6 +252,20 @@ class ResearchReportService(ApplicationLoggingMixin):
         primary = candidate_results[0]
         trial_matrix = self._build_trial_matrix(candidate_results)
         return primary, trial_matrix, max(raw_trials, len(candidate_results)), validated_commit
+
+    @staticmethod
+    def _commit_matches(candidate: Optional[str], target: Optional[str]) -> bool:
+        if not target:
+            return True
+        if not candidate:
+            return False
+        cand = candidate.strip()
+        tgt = target.strip()
+        return (
+            cand == tgt
+            or (len(tgt) >= 7 and cand.startswith(tgt))
+            or (len(cand) >= 7 and tgt.startswith(cand))
+        )
 
     @staticmethod
     def _normalize_ticker(symbol: str) -> str:
@@ -273,7 +305,7 @@ class ResearchReportService(ApplicationLoggingMixin):
             valid = prev > 1e-9
             rets = np.where(valid, (curr - prev) / np.where(valid, prev, 1.0), 0.0)
             return [float(x) for x in rets]
-        return [float(t.return_pct) for t in result.trades]
+        return [float(t.return_pct) / 100.0 for t in result.trades]
 
     @classmethod
     def _build_trial_matrix(cls, results: list[BacktestResult]) -> Optional[list[list[float]]]:
