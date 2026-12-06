@@ -791,14 +791,15 @@ class TestBuildRegimeChanges:
         )
         assert not changes
 
-    def test_threshold_branches_preserve_non_losing_and_existing_weight_overrides(self):
+    @staticmethod
+    def _build_threshold_trades() -> list[Trade]:
         base_ts = 1781085600.0
         trades: list[Trade] = []
         # Profitable (4/5 = 80% WR, positive PnL) -> boost (2.0 * 1.25 = 2.5)
         trades.extend(
             _make_regime_trades("StratA", MarketRegime.TRENDING_UP.value, wins=4, losses=1, start_ts=base_ts)
         )
-        # Dampened loss (3/5 = 60% WR >= 40%, net PnL < 0 via larger fees) -> dampen (2.0 * 0.5 = 1.0), stay allowed
+        # Dampened loss (3/5 = 60% WR >= 40%, net PnL < 0) -> dampen (2.0 * 0.5 = 1.0)
         for idx in range(5):
             is_win = idx < 3
             trades.append(
@@ -812,9 +813,7 @@ class TestBuildRegimeChanges:
                     entry_regime=MarketRegime.LOW_VOLATILITY.value,
                 )
             )
-        # Neutral / non-negative zero-ish loss fallback: 2 wins, 3 losses with WR 40% >= 40% & positive PnL?
-        # Here make a strictly neutral/flat regime: 2 wins +200, 2 losses -200, net_pnl <= 0 & WR=50% >= 40%? Wait net_pnl<0 dampens;
-        # use exit=100.2, fees=2 -> net=0 -> neutral (no weight change, stays allowed).
+        # Flat/neutral PnL (exit=100.2, fees=2 -> net=0) -> no weight change
         for idx in range(5):
             trades.append(
                 _make_trade(
@@ -827,13 +826,16 @@ class TestBuildRegimeChanges:
                     entry_regime=MarketRegime.NORMAL.value,
                 )
             )
-        # Severe loss (1/5 = 20% WR < 40%, negative PnL) -> weight 0.0 and excluded from allowed_regimes
+        # Severe loss (1/5 = 20% WR < 40%, negative PnL) -> weight 0.0 (and excluded when explicit allow-list exists)
         trades.extend(
             _make_regime_trades(
                 "StratA", MarketRegime.TRENDING_DOWN.value, wins=1, losses=4, start_ts=base_ts + 60_000
             )
         )
+        return trades
 
+    def test_unrestricted_strategy_calibrates_weights_without_forcing_allowed_regimes(self):
+        trades = self._build_threshold_trades()
         existing_weights = {MarketRegime.EXTREME.value: 0.25}
         strategies = [
             {
@@ -854,22 +856,81 @@ class TestBuildRegimeChanges:
         weight_path = "assets.BTC_USD.strategies.StratA.regime_weights"
         allowed_path = "assets.BTC_USD.strategies.StratA.allowed_regimes"
         assert weight_path in by_path
-        assert allowed_path in by_path
+        # Unrestricted strategies rely on weight=0.0 without restricting None/UNKNOWN regimes.
+        assert allowed_path not in by_path
 
         new_weights = by_path[weight_path].new_value
         assert new_weights[MarketRegime.TRENDING_UP.value] == 2.5
         assert new_weights[MarketRegime.LOW_VOLATILITY.value] == 1.0
         assert new_weights[MarketRegime.TRENDING_DOWN.value] == 0.0
-        # Existing manual override preserved, neutral regime untouched
         assert new_weights[MarketRegime.EXTREME.value] == 0.25
         assert MarketRegime.NORMAL.value not in new_weights
 
+    def test_restricted_strategy_emits_combined_weights_and_preserves_non_losing_regimes(self):
+        trades = self._build_threshold_trades()
+        strategies = [
+            {
+                "name": "StratA",
+                "weight": 2.0,
+                "regime_weights": {MarketRegime.EXTREME.value: 0.25},
+                "allowed_regimes": [
+                    MarketRegime.TRENDING_UP.value,
+                    MarketRegime.LOW_VOLATILITY.value,
+                    MarketRegime.NORMAL.value,
+                    MarketRegime.RANGING.value,
+                    MarketRegime.TRENDING_DOWN.value,
+                ],
+            }
+        ]
+
+        changes = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=strategies,
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        by_path = {c.path: c for c in changes}
+        weight_path = "assets.BTC_USD.strategies.StratA.regime_weights"
+        allowed_path = "assets.BTC_USD.strategies.StratA.allowed_regimes"
+        assert weight_path in by_path
+        assert allowed_path in by_path
+        assert by_path[weight_path].new_value[MarketRegime.TRENDING_DOWN.value] == 0.0
+
         new_allowed = set(by_path[allowed_path].new_value)
-        assert MarketRegime.TRENDING_DOWN.value not in new_allowed
-        assert MarketRegime.TRENDING_UP.value in new_allowed
-        assert MarketRegime.LOW_VOLATILITY.value in new_allowed
-        assert MarketRegime.NORMAL.value in new_allowed
-        assert MarketRegime.RANGING.value in new_allowed
+        assert new_allowed == {
+            MarketRegime.TRENDING_UP.value,
+            MarketRegime.LOW_VOLATILITY.value,
+            MarketRegime.NORMAL.value,
+            MarketRegime.RANGING.value,
+        }
+
+    def test_restricted_strategy_keeps_allowlist_non_empty_when_all_allowed_regimes_lose(self):
+        base_ts = 1781085600.0
+        trades = _make_regime_trades(
+            "StratA", MarketRegime.TRENDING_DOWN.value, wins=0, losses=5, start_ts=base_ts
+        )
+        strategies = [
+            {
+                "name": "StratA",
+                "weight": 1.0,
+                "allowed_regimes": [MarketRegime.TRENDING_DOWN.value],
+            }
+        ]
+
+        changes = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=strategies,
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        by_path = {c.path: c for c in changes}
+        assert "assets.BTC_USD.strategies.StratA.allowed_regimes" not in by_path
+        assert (
+            by_path["assets.BTC_USD.strategies.StratA.regime_weights"].new_value[
+                MarketRegime.TRENDING_DOWN.value
+            ]
+            == 0.0
+        )
 
     def test_existing_allowed_regimes_subset_removes_only_losing_and_avoids_noop(self):
         base_ts = 1781085600.0

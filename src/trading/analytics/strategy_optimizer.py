@@ -545,7 +545,6 @@ class StrategyOptimizer:
             base_weight = float(strat.get("weight", 1.0))
             regime_metrics = by_strategy_regime[sname]
             proposed_weights: dict[str, float] = dict(strat.get("regime_weights") or {})
-            profitable_regimes: list[str] = []
             losing_regimes: list[str] = []
             rationales: list[str] = []
 
@@ -553,7 +552,6 @@ class StrategyOptimizer:
                 if regime_name not in valid_regimes or metrics.total_trades < min_trades_per_regime:
                     continue
                 if metrics.net_pnl > Decimal(0) and metrics.win_rate_pct >= 50.0:
-                    profitable_regimes.append(regime_name)
                     proposed_weights[regime_name] = min(10.0, round(base_weight * 1.25, 2))
                     rationales.append(
                         f"{regime_name}: +{metrics.net_pnl:.2f} PnL, {metrics.win_rate_pct:.0f}% WR (n={metrics.total_trades})"
@@ -580,18 +578,13 @@ class StrategyOptimizer:
                     )
                 )
 
-            if losing_regimes:
-                existing_allowed = strat.get("allowed_regimes") or []
+            existing_allowed = strat.get("allowed_regimes") or []
+            if losing_regimes and existing_allowed:
                 normalized_existing = [
                     r.value if isinstance(r, MarketRegime) else str(r)
                     for r in existing_allowed
                 ]
-                base_allowed = (
-                    set(normalized_existing)
-                    if normalized_existing
-                    else {r.value for r in MarketRegime}
-                )
-                allowed = sorted(base_allowed - set(losing_regimes))
+                allowed = sorted(set(normalized_existing) - set(losing_regimes))
                 if allowed and allowed != sorted(normalized_existing):
                     changes.append(
                         ConfigChange(
