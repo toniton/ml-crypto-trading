@@ -52,7 +52,7 @@ class SimulationReportService(ApplicationLoggingMixin):
 
         diagnostics = operational_diagnostics or {}
         telemetry_available = (
-            bool(operational_diagnostics.get("telemetry_available", True))
+            operational_diagnostics.get("telemetry_available") is True
             if operational_diagnostics is not None
             else False
         )

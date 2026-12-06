@@ -263,11 +263,42 @@ class TestMainPromotionService:
                 repo = uow.get_repository(PostgresPromotionPolicyRepository)
                 repo.save_policy({**base_policy, "policy_id": "default", "min_trades": 22})
                 loaded_b = repo.get_policy("default")
+                all_b = [(row.user_id, row.min_trades) for row in repo.get_all()]
 
         with TenantContext.scope("tenant-a"):
             with self.db_manager.get_unit_of_work() as uow:
                 repo = uow.get_repository(PostgresPromotionPolicyRepository)
                 loaded_a = repo.get_policy("default")
+                all_a = [(row.user_id, row.min_trades) for row in repo.get_all()]
 
         assert loaded_a is not None and loaded_a["min_trades"] == 11
         assert loaded_b is not None and loaded_b["min_trades"] == 22
+        assert all_a == [("tenant-a", 11)]
+        assert all_b == [("tenant-b", 22)]
+
+    def test_evaluate_report_preserves_runtime_errors_when_telemetry_unavailable(self):
+        policy = PromotionPolicy(
+            require_baseline_comparison=False,
+            require_telemetry=False,
+            max_runtime_errors=0,
+        )
+        report = {
+            "decision": GateDecision.FAIL.value,
+            "summary_metrics": {
+                "net_return_pct": 5.0,
+                "max_drawdown_pct": 2.0,
+                "executed_trades": 8,
+            },
+            "report_payload": {
+                "operational_diagnostics": {
+                    "telemetry_available": False,
+                    "runtime_errors_count": 3,
+                }
+            },
+        }
+
+        gate_b = self.service._evaluate_report_against_policy(report, policy)
+        assert gate_b.decision == GateDecision.FAIL
+        runtime_check = next(c for c in gate_b.checks if c.name == "runtime_stability")
+        assert runtime_check.status.value == "FAILED"
+        assert runtime_check.value == 3

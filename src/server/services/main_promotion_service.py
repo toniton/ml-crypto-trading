@@ -517,10 +517,10 @@ class MainPromotionService(ApplicationLoggingMixin):
 
         raw_diag = payload.get("operational_diagnostics")
         diagnostics: Optional[dict[str, Any]] = None
-        if isinstance(raw_diag, dict) and raw_diag.get("telemetry_available") is True:
+        if isinstance(raw_diag, dict):
             diagnostics = {
                 **raw_diag,
-                "telemetry_available": True,
+                "telemetry_available": raw_diag.get("telemetry_available") is True,
             }
 
         return policy.evaluate_gate_b(

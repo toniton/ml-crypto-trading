@@ -547,7 +547,12 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
         return cast(Optional[PromotionPolicyDao], row)
 
     def get_all(self) -> List[PromotionPolicyDao]:
-        rows = self.database_session.query(PromotionPolicyDao).all()
+        tenant_id = TenantContext.get_current_tenant_id()
+        rows = (
+            self.database_session.query(PromotionPolicyDao)
+            .filter(PromotionPolicyDao.user_id == tenant_id)
+            .all()
+        )
         return cast(List[PromotionPolicyDao], rows)
 
     def update(self, entity_id: str, entity: PromotionPolicyDao) -> None:
