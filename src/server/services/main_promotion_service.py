@@ -430,6 +430,11 @@ class MainPromotionService(ApplicationLoggingMixin):
         source_commit = candidate.get("candidate_commit_hash") or exp.get("base_commit_hash")
         if not source_commit:
             raise ValueError(f"Candidate '{candidate_id}' has no committed source hash.")
+        if not CanonicalConfigService.validate_commit_hash(source_commit):
+            raise ValueError(
+                f"Candidate '{candidate_id}' must reference an immutable commit hash, "
+                f"got '{source_commit}'."
+            )
 
         return candidate, source_commit
 

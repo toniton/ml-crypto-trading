@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Optional
+from typing import Callable, Optional
 
 from api.interfaces.promotion import (
     PromotionPolicyConfig,
@@ -47,46 +47,58 @@ class PromotionPolicyService(ApplicationLoggingMixin):
             self,
             req: UpdatePromotionPolicyRequest,
     ) -> PromotionPolicyConfig:
-        current = self.get_policy_config()
+        clean_actor = (req.actor or "operator").strip() or "operator"
         updates = req.model_dump(exclude_none=True, exclude={"actor"})
-        merged_data = current.model_dump(mode="python")
-        merged_data.update(updates)
-        merged_data["policy_id"] = self.DEFAULT_POLICY_ID
-        merged_data["updated_by"] = (req.actor or "operator").strip() or "operator"
 
-        validated = PromotionPolicyConfig.model_validate(merged_data)
-        with self._db_manager.get_unit_of_work() as uow:
-            repo = uow.get_repository(PostgresPromotionPolicyRepository)
-            saved = repo.save_policy(validated.model_dump(mode="python"))
-            audit_repo = uow.get_repository(PostgresPromotionAuditRepository)
-            audit_repo.record_event(
-                event_id=f"evt_{uuid.uuid4().hex[:10]}",
-                event_type="PROMOTION_POLICY_UPDATED",
-                to_state="POLICY_ACTIVE",
-                actor=merged_data["updated_by"],
-                payload={
-                    "previous": current.model_dump(mode="json"),
-                    "updated": saved,
-                },
-            )
-        return PromotionPolicyConfig.model_validate(saved)
+        def _build_next(current: PromotionPolicyConfig) -> PromotionPolicyConfig:
+            merged_data = current.model_dump(mode="python")
+            merged_data.update(updates)
+            merged_data["policy_id"] = self.DEFAULT_POLICY_ID
+            merged_data["updated_by"] = clean_actor
+            return PromotionPolicyConfig.model_validate(merged_data)
+
+        return self._mutate_policy(
+            event_type="PROMOTION_POLICY_UPDATED",
+            actor=clean_actor,
+            build_next=_build_next,
+        )
 
     def reset_policy(self, actor: str = "operator") -> PromotionPolicyConfig:
-        current = self.get_policy_config()
         clean_actor = (actor or "operator").strip() or "operator"
         defaults = PromotionPolicyConfig(
             policy_id=self.DEFAULT_POLICY_ID,
             updated_by=clean_actor,
         )
+        return self._mutate_policy(
+            event_type="PROMOTION_POLICY_RESET",
+            actor=clean_actor,
+            build_next=lambda _current: defaults,
+        )
+
+    def _mutate_policy(
+            self,
+            event_type: str,
+            actor: str,
+            build_next: Callable[[PromotionPolicyConfig], PromotionPolicyConfig],
+    ) -> PromotionPolicyConfig:
         with self._db_manager.get_unit_of_work() as uow:
             repo = uow.get_repository(PostgresPromotionPolicyRepository)
-            saved = repo.save_policy(defaults.model_dump(mode="python"))
+            default_config = PromotionPolicyConfig(policy_id=self.DEFAULT_POLICY_ID)
+            repo.ensure_policy_row(default_config.model_dump(mode="python"))
+            stored = repo.get_policy(self.DEFAULT_POLICY_ID, for_update=True)
+            current = (
+                PromotionPolicyConfig.model_validate(stored)
+                if stored
+                else default_config
+            )
+            validated = build_next(current)
+            saved = repo.save_policy(validated.model_dump(mode="python"))
             audit_repo = uow.get_repository(PostgresPromotionAuditRepository)
             audit_repo.record_event(
                 event_id=f"evt_{uuid.uuid4().hex[:10]}",
-                event_type="PROMOTION_POLICY_RESET",
+                event_type=event_type,
                 to_state="POLICY_ACTIVE",
-                actor=clean_actor,
+                actor=actor,
                 payload={
                     "previous": current.model_dump(mode="json"),
                     "updated": saved,

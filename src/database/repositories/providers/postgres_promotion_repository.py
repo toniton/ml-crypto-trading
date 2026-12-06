@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, List, Optional, cast
 
+from sqlalchemy.dialects import postgresql, sqlite
+
 from src.database.dao.promotion_audit_event_dao import PromotionAuditEventDao
 from src.database.dao.promotion_policy_dao import PromotionPolicyDao
 from src.database.tenant_context import TenantContext
@@ -561,21 +563,85 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
     def upsert(self, entity: PromotionPolicyDao) -> None:
         self.save(entity)
 
-    def get_policy(self, policy_id: str = "default") -> Optional[dict[str, Any]]:
+    def _is_postgresql(self) -> bool:
+        bind = self.database_session.get_bind()
+        return bind is not None and bind.dialect.name == "postgresql"
+
+    @staticmethod
+    def _policy_values(
+            policy_id: str,
+            tenant_id: str,
+            policy_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        return {
+            "id": policy_id,
+            "user_id": tenant_id,
+            "require_prior_backtest": bool(policy_data["require_prior_backtest"]),
+            "require_paper_simulation": bool(policy_data["require_paper_simulation"]),
+            "default_simulation_duration_minutes": int(
+                policy_data["default_simulation_duration_minutes"]
+            ),
+            "min_trades": int(policy_data["min_trades"]),
+            "max_drawdown_pct": float(policy_data["max_drawdown_pct"]),
+            "require_baseline_comparison": bool(
+                policy_data["require_baseline_comparison"]
+            ),
+            "min_return_vs_baseline_pct": float(
+                policy_data["min_return_vs_baseline_pct"]
+            ),
+            "require_telemetry": bool(policy_data["require_telemetry"]),
+            "max_runtime_errors": int(policy_data["max_runtime_errors"]),
+            "updated_by": str(policy_data.get("updated_by") or "operator"),
+        }
+
+    def ensure_policy_row(self, default_policy: dict[str, Any]) -> None:
         tenant_id = TenantContext.get_current_tenant_id()
-        row = (
-            self.database_session.query(PromotionPolicyDao)
-            .filter(
-                PromotionPolicyDao.user_id == tenant_id,
-                PromotionPolicyDao.id == policy_id,
+        policy_id = str(default_policy.get("policy_id") or "default")
+        values = self._policy_values(policy_id, tenant_id, default_policy)
+        bind = self.database_session.get_bind()
+        dialect_name = bind.dialect.name if bind is not None else ""
+        if dialect_name == "postgresql":
+            stmt = postgresql.insert(PromotionPolicyDao).values(**values).on_conflict_do_nothing(
+                index_elements=["id", "user_id"]
             )
-            .first()
+            self.database_session.execute(stmt)
+        elif dialect_name == "sqlite":
+            stmt = sqlite.insert(PromotionPolicyDao).values(**values).on_conflict_do_nothing(
+                index_elements=["id", "user_id"]
+            )
+            self.database_session.execute(stmt)
+        else:
+            existing = (
+                self.database_session.query(PromotionPolicyDao)
+                .filter(
+                    PromotionPolicyDao.user_id == tenant_id,
+                    PromotionPolicyDao.id == policy_id,
+                )
+                .first()
+            )
+            if existing is None:
+                self.database_session.add(PromotionPolicyDao(**values))
+        self.database_session.flush()
+
+    def get_policy(
+            self,
+            policy_id: str = "default",
+            for_update: bool = False,
+    ) -> Optional[dict[str, Any]]:
+        tenant_id = TenantContext.get_current_tenant_id()
+        query = self.database_session.query(PromotionPolicyDao).filter(
+            PromotionPolicyDao.user_id == tenant_id,
+            PromotionPolicyDao.id == policy_id,
         )
+        if for_update and self._is_postgresql():
+            query = query.with_for_update()
+        row = query.first()
         return self._to_dict(row) if row else None
 
     def save_policy(self, policy_data: dict[str, Any]) -> dict[str, Any]:
         tenant_id = TenantContext.get_current_tenant_id()
         policy_id = str(policy_data.get("policy_id") or "default")
+        values = self._policy_values(policy_id, tenant_id, policy_data)
         existing = (
             self.database_session.query(PromotionPolicyDao)
             .filter(
@@ -585,50 +651,21 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
             .first()
         )
         if existing:
-            existing.require_prior_backtest = bool(
-                policy_data["require_prior_backtest"]
-            )
-            existing.require_paper_simulation = bool(
-                policy_data["require_paper_simulation"]
-            )
-            existing.default_simulation_duration_minutes = int(
-                policy_data["default_simulation_duration_minutes"]
-            )
-            existing.min_trades = int(policy_data["min_trades"])
-            existing.max_drawdown_pct = float(policy_data["max_drawdown_pct"])
-            existing.require_baseline_comparison = bool(
-                policy_data["require_baseline_comparison"]
-            )
-            existing.min_return_vs_baseline_pct = float(
-                policy_data["min_return_vs_baseline_pct"]
-            )
-            existing.require_telemetry = bool(policy_data["require_telemetry"])
-            existing.max_runtime_errors = int(policy_data["max_runtime_errors"])
-            existing.updated_by = str(policy_data.get("updated_by") or "operator")
+            existing.require_prior_backtest = values["require_prior_backtest"]
+            existing.require_paper_simulation = values["require_paper_simulation"]
+            existing.default_simulation_duration_minutes = values[
+                "default_simulation_duration_minutes"
+            ]
+            existing.min_trades = values["min_trades"]
+            existing.max_drawdown_pct = values["max_drawdown_pct"]
+            existing.require_baseline_comparison = values["require_baseline_comparison"]
+            existing.min_return_vs_baseline_pct = values["min_return_vs_baseline_pct"]
+            existing.require_telemetry = values["require_telemetry"]
+            existing.max_runtime_errors = values["max_runtime_errors"]
+            existing.updated_by = values["updated_by"]
             target = existing
         else:
-            target = PromotionPolicyDao(
-                id=policy_id,
-                user_id=tenant_id,
-                require_prior_backtest=bool(policy_data["require_prior_backtest"]),
-                require_paper_simulation=bool(
-                    policy_data["require_paper_simulation"]
-                ),
-                default_simulation_duration_minutes=int(
-                    policy_data["default_simulation_duration_minutes"]
-                ),
-                min_trades=int(policy_data["min_trades"]),
-                max_drawdown_pct=float(policy_data["max_drawdown_pct"]),
-                require_baseline_comparison=bool(
-                    policy_data["require_baseline_comparison"]
-                ),
-                min_return_vs_baseline_pct=float(
-                    policy_data["min_return_vs_baseline_pct"]
-                ),
-                require_telemetry=bool(policy_data["require_telemetry"]),
-                max_runtime_errors=int(policy_data["max_runtime_errors"]),
-                updated_by=str(policy_data.get("updated_by") or "operator"),
-            )
+            target = PromotionPolicyDao(**values)
             self.database_session.add(target)
         self.database_session.flush()
         return self._to_dict(target)

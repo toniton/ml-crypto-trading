@@ -8,9 +8,15 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from api.interfaces.promotion import GateDecision, PromoteToMainRequest, PromotionLifecycleState
+from api.interfaces.promotion import (
+    GateDecision,
+    PromoteToMainRequest,
+    PromotionLifecycleState,
+    UpdatePromotionPolicyRequest,
+)
 from src.database.dao.experiment_dao import ExperimentDao
 from src.database.dao.promotion_audit_event_dao import PromotionAuditEventDao
+from src.database.dao.promotion_policy_dao import PromotionPolicyDao
 from src.database.dao.promotion_record_dao import PromotionRecordDao
 from src.database.dao.simulated_run_dao import SimulatedRunDao
 from src.database.dao.simulation_report_dao import SimulationReportDao
@@ -18,14 +24,17 @@ from src.database.repositories.providers.postgres_experiment_repository import (
     PostgresExperimentRepository,
 )
 from src.database.repositories.providers.postgres_promotion_repository import (
+    PostgresPromotionPolicyRepository,
     PostgresSimulatedRunRepository,
     PostgresSimulationReportRepository,
 )
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
+from src.database.tenant_context import TenantContext
 from src.server.routes.promotion_routes import create_promotion_router
 from src.server.services.canonical_config import CanonicalConfigService
 from src.server.services.main_promotion_service import MainPromotionService
 from src.server.services.promotion_policy import PromotionPolicy
+from src.server.services.promotion_policy_service import PromotionPolicyService
 
 
 class DummyDbManager:
@@ -61,7 +70,7 @@ class TestMainPromotionService:
             "candidate_id": "cand_trend",
             "name": "Trend Candidate",
             "strategy_weights": {"TrendBreakout": 1.5},
-            "candidate_commit_hash": "commit_head_123",
+            "candidate_commit_hash": "a1b2c3d4e5f61234",
         }
         self.effective_config = CanonicalConfigService.build_effective_config(self.candidate_config, {})
         self.config_hash = CanonicalConfigService.compute_hash(self.effective_config)
@@ -74,7 +83,7 @@ class TestMainPromotionService:
                 name="BTC Strategy Experiment",
                 ticker_symbol="BTC_USD",
                 branch_id="exp-branch-01",
-                base_commit_hash="commit_head_123",
+                base_commit_hash="a1b2c3d4e5f61234",
                 status="DRAFT",
                 spec={
                     "candidates": [self.candidate_config]
@@ -87,7 +96,7 @@ class TestMainPromotionService:
                 run_id="run_pass_01",
                 experiment_id="exp_btc",
                 candidate_id="cand_trend",
-                candidate_commit="commit_head_123",
+                candidate_commit="a1b2c3d4e5f61234",
                 config_hash=self.config_hash,
                 status=PromotionLifecycleState.REPORT_READY.value,
                 market_data_spec={},
@@ -148,7 +157,7 @@ class TestMainPromotionService:
         preview = self.service.preview_promotion(req)
         assert preview["eligible"] is True
         assert preview["gate_c"]["decision"] == "PASS"
-        assert preview["source_commit"] == "commit_head_123"
+        assert preview["source_commit"] == "a1b2c3d4e5f61234"
 
     def test_promote_to_main_executes_merge_and_records_audit(self):
         req = PromoteToMainRequest(
@@ -245,12 +254,6 @@ class TestMainPromotionService:
         assert gate_b.decision == GateDecision.INCONCLUSIVE
 
     def test_promotion_policy_repository_isolates_tenants_on_default_id(self):
-        from src.database.dao.promotion_policy_dao import PromotionPolicyDao
-        from src.database.repositories.providers.postgres_promotion_repository import (
-            PostgresPromotionPolicyRepository,
-        )
-        from src.database.tenant_context import TenantContext
-
         PromotionPolicyDao.__table__.create(self.engine, checkfirst=True)
         base_policy = PromotionPolicy().to_config().model_dump(mode="json")
         with TenantContext.scope("tenant-a"):
@@ -302,3 +305,104 @@ class TestMainPromotionService:
         runtime_check = next(c for c in gate_b.checks if c.name == "runtime_stability")
         assert runtime_check.status.value == "FAILED"
         assert runtime_check.value == 3
+
+    @pytest.mark.parametrize("bad_ref", ["HEAD", "refs/heads/feature"])
+    def test_preview_and_promote_reject_non_commit_refs(self, bad_ref: str):
+        with self.db_manager.get_unit_of_work() as uow:
+            exp_repo = uow.get_repository(PostgresExperimentRepository)
+            exp_repo.save_experiment(
+                experiment_id="exp_bad_ref",
+                name="Unpinned Ref Experiment",
+                ticker_symbol="BTC_USD",
+                branch_id="exp-branch-bad",
+                base_commit_hash=bad_ref,
+                status="DRAFT",
+                spec={
+                    "candidates": [
+                        {
+                            "candidate_id": "cand_bad",
+                            "name": "Bad Ref Candidate",
+                            "strategy_weights": {"TrendBreakout": 1.0},
+                            "candidate_commit_hash": bad_ref,
+                        }
+                    ]
+                },
+                run_bindings=[],
+            )
+
+        direct_req = PromoteToMainRequest(
+            idempotency_key=f"key_bad_{bad_ref}",
+            experiment_id="exp_bad_ref",
+            candidate_id="cand_bad",
+            approver="alice@rio.trade",
+            bypass_gates=["paper_simulation"],
+            override_reason="emergency direct promotion",
+        )
+        with pytest.raises(ValueError, match="immutable commit hash"):
+            self.service.preview_promotion(direct_req)
+        with pytest.raises(ValueError, match="immutable commit hash"):
+            self.service.promote_to_main(direct_req)
+        self.mock_vcs.merge.assert_not_called()
+
+    def test_promotion_policy_service_updates_and_resets_atomically_across_tenants(self):
+        PromotionPolicyDao.__table__.create(self.engine, checkfirst=True)
+        uow_calls = 0
+        original_get_uow = self.db_manager.get_unit_of_work
+
+        def _counting_uow():
+            nonlocal uow_calls
+            uow_calls += 1
+            return original_get_uow()
+
+        self.db_manager.get_unit_of_work = _counting_uow
+        policy_service = PromotionPolicyService(db_manager=self.db_manager)
+
+        with TenantContext.scope("tenant-alpha"):
+            updated_first = policy_service.update_policy(
+                UpdatePromotionPolicyRequest(min_trades=12, actor="alice")
+            )
+            assert uow_calls == 1
+            updated_second = policy_service.update_policy(
+                UpdatePromotionPolicyRequest(max_drawdown_pct=20.0, actor="bob")
+            )
+            assert uow_calls == 2
+            assert updated_first.min_trades == 12
+            assert updated_second.min_trades == 12
+            assert updated_second.max_drawdown_pct == 20.0
+
+        with TenantContext.scope("tenant-beta"):
+            policy_service.update_policy(
+                UpdatePromotionPolicyRequest(min_trades=33, actor="carol")
+            )
+            assert uow_calls == 3
+            reset_beta = policy_service.reset_policy(actor="carol")
+            assert uow_calls == 4
+            assert reset_beta.min_trades == 5
+
+        with TenantContext.scope("tenant-alpha"):
+            loaded_alpha = policy_service.get_policy_config()
+            assert loaded_alpha.min_trades == 12
+            assert loaded_alpha.max_drawdown_pct == 20.0
+
+        with TenantContext.scope("tenant-beta"):
+            loaded_beta = policy_service.get_policy_config()
+            assert loaded_beta.min_trades == 5
+
+    def test_postgres_policy_repository_uses_for_update_on_postgresql(self):
+        session = MagicMock()
+        bind = MagicMock()
+        bind.dialect.name = "postgresql"
+        session.get_bind.return_value = bind
+        query = session.query.return_value
+        filtered = query.filter.return_value
+        locked = filtered.with_for_update.return_value
+        locked.first.return_value = None
+
+        repo = PostgresPromotionPolicyRepository(database_session=session)
+        assert repo.get_policy("default", for_update=True) is None
+        filtered.with_for_update.assert_called_once_with()
+
+        default_data = PromotionPolicy().to_config().model_dump(mode="python")
+        repo.ensure_policy_row(default_data)
+        session.execute.assert_called_once()
+        session.flush.assert_called_once()

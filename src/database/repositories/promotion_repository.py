@@ -147,7 +147,15 @@ class PromotionAuditRepository(BaseRepository[PromotionAuditEventDao]):
 class PromotionPolicyRepository(BaseRepository[PromotionPolicyDao]):
 
     @abc.abstractmethod
-    def get_policy(self, policy_id: str = "default") -> Optional[dict[str, Any]]:
+    def get_policy(
+            self,
+            policy_id: str = "default",
+            for_update: bool = False,
+    ) -> Optional[dict[str, Any]]:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    def ensure_policy_row(self, default_policy: dict[str, Any]) -> None:
         raise NotImplementedError
 
     @abc.abstractmethod
