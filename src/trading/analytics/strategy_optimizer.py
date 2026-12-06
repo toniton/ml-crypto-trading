@@ -580,17 +580,27 @@ class StrategyOptimizer:
                     )
                 )
 
-            if profitable_regimes and losing_regimes:
-                allowed = sorted(profitable_regimes)
-                if allowed != strat.get("allowed_regimes"):
+            if losing_regimes:
+                existing_allowed = strat.get("allowed_regimes") or []
+                normalized_existing = [
+                    r.value if isinstance(r, MarketRegime) else str(r)
+                    for r in existing_allowed
+                ]
+                base_allowed = (
+                    set(normalized_existing)
+                    if normalized_existing
+                    else {r.value for r in MarketRegime}
+                )
+                allowed = sorted(base_allowed - set(losing_regimes))
+                if allowed and allowed != sorted(normalized_existing):
                     changes.append(
                         ConfigChange(
                             path=f"assets.{ticker_symbol}.strategies.{sname}.allowed_regimes",
                             old_value=strat.get("allowed_regimes"),
                             new_value=allowed,
                             reason=(
-                                f"Restrict {sname} to profitable regimes ({', '.join(allowed)}) and "
-                                f"exclude losing regimes ({', '.join(sorted(losing_regimes))})."
+                                f"Exclude losing regimes ({', '.join(sorted(losing_regimes))}) "
+                                f"for {sname} while preserving non-losing regimes."
                             ),
                         )
                     )

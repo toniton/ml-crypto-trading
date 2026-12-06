@@ -10,6 +10,7 @@ from src.proposals.optimizer_proposal_builder import OptimizerProposalBuilder
 from src.trading.analytics.strategy_optimizer import (
     StrategyOptimizer,
 )
+from src.trading.regimes.market_regime import MarketRegime
 
 
 def _make_trade(
@@ -21,6 +22,8 @@ def _make_trade(
         entry_timestamp: float = 1781085600.0,  # 2026-06-10 10:00:00 UTC (Wednesday 12:00 Stockholm)
         winning_strategy: str = "Momentum",
         entry_strategy_attributions: dict[str, float] | None = None,
+        entry_regime: str | None = None,
+        exit_regime: str | None = None,
 ) -> Trade:
     return Trade.create(
         ticker_symbol="BTC_USD",
@@ -36,6 +39,8 @@ def _make_trade(
         slippage=slippage,
         winning_strategy=winning_strategy,
         entry_strategy_attributions=entry_strategy_attributions or {winning_strategy: 1.0},
+        entry_regime=entry_regime,
+        exit_regime=exit_regime,
     )
 
 
@@ -736,3 +741,172 @@ def test_optimizer_proposal_builder_builds_typed_evidence_proposal():
     assert evidence_prop.sample_size.calendar_days_observed >= 1
     assert evidence_prop.sample_size.is_heuristic is True
     assert evidence_prop.risk_changes.max_drawdown_pct_delta is not None
+
+
+def _make_regime_trades(
+        strategy_name: str,
+        regime: str,
+        wins: int,
+        losses: int,
+        start_ts: float,
+) -> list[Trade]:
+    trades: list[Trade] = []
+    for idx in range(wins):
+        trades.append(
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("120"),
+                winning_strategy=strategy_name,
+                entry_strategy_attributions={strategy_name: 1.0},
+                entry_timestamp=start_ts + idx * 1800,
+                entry_regime=regime,
+            )
+        )
+    for idx in range(losses):
+        trades.append(
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("80"),
+                winning_strategy=strategy_name,
+                entry_strategy_attributions={strategy_name: 1.0},
+                entry_timestamp=start_ts + (wins + idx) * 1800,
+                entry_regime=regime,
+            )
+        )
+    return trades
+
+
+class TestBuildRegimeChanges:
+    def test_ignores_regimes_below_min_trades_threshold(self):
+        base_ts = 1781085600.0
+        # 4 losing trades < min_trades_per_regime=5: must neither tune weight nor disallow regime.
+        trades = _make_regime_trades("StratA", MarketRegime.ILLIQUID.value, wins=0, losses=4, start_ts=base_ts)
+        strategies = [{"name": "StratA", "weight": 2.0}]
+
+        changes = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=strategies,
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        assert not changes
+
+    def test_threshold_branches_preserve_non_losing_and_existing_weight_overrides(self):
+        base_ts = 1781085600.0
+        trades: list[Trade] = []
+        # Profitable (4/5 = 80% WR, positive PnL) -> boost (2.0 * 1.25 = 2.5)
+        trades.extend(
+            _make_regime_trades("StratA", MarketRegime.TRENDING_UP.value, wins=4, losses=1, start_ts=base_ts)
+        )
+        # Dampened loss (3/5 = 60% WR >= 40%, net PnL < 0 via larger fees) -> dampen (2.0 * 0.5 = 1.0), stay allowed
+        for idx in range(5):
+            is_win = idx < 3
+            trades.append(
+                _make_trade(
+                    entry_price=Decimal("100"),
+                    exit_price=Decimal("105") if is_win else Decimal("85"),
+                    fees=Decimal("20"),
+                    winning_strategy="StratA",
+                    entry_strategy_attributions={"StratA": 1.0},
+                    entry_timestamp=base_ts + 20_000 + idx * 1800,
+                    entry_regime=MarketRegime.LOW_VOLATILITY.value,
+                )
+            )
+        # Neutral / non-negative zero-ish loss fallback: 2 wins, 3 losses with WR 40% >= 40% & positive PnL?
+        # Here make a strictly neutral/flat regime: 2 wins +200, 2 losses -200, net_pnl <= 0 & WR=50% >= 40%? Wait net_pnl<0 dampens;
+        # use exit=100.2, fees=2 -> net=0 -> neutral (no weight change, stays allowed).
+        for idx in range(5):
+            trades.append(
+                _make_trade(
+                    entry_price=Decimal("100"),
+                    exit_price=Decimal("100.2"),
+                    fees=Decimal("2"),
+                    winning_strategy="StratA",
+                    entry_strategy_attributions={"StratA": 1.0},
+                    entry_timestamp=base_ts + 40_000 + idx * 1800,
+                    entry_regime=MarketRegime.NORMAL.value,
+                )
+            )
+        # Severe loss (1/5 = 20% WR < 40%, negative PnL) -> weight 0.0 and excluded from allowed_regimes
+        trades.extend(
+            _make_regime_trades(
+                "StratA", MarketRegime.TRENDING_DOWN.value, wins=1, losses=4, start_ts=base_ts + 60_000
+            )
+        )
+
+        existing_weights = {MarketRegime.EXTREME.value: 0.25}
+        strategies = [
+            {
+                "name": "StratA",
+                "weight": 2.0,
+                "regime_weights": existing_weights,
+                "allowed_regimes": None,
+            }
+        ]
+
+        changes = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=strategies,
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        by_path = {c.path: c for c in changes}
+        weight_path = "assets.BTC_USD.strategies.StratA.regime_weights"
+        allowed_path = "assets.BTC_USD.strategies.StratA.allowed_regimes"
+        assert weight_path in by_path
+        assert allowed_path in by_path
+
+        new_weights = by_path[weight_path].new_value
+        assert new_weights[MarketRegime.TRENDING_UP.value] == 2.5
+        assert new_weights[MarketRegime.LOW_VOLATILITY.value] == 1.0
+        assert new_weights[MarketRegime.TRENDING_DOWN.value] == 0.0
+        # Existing manual override preserved, neutral regime untouched
+        assert new_weights[MarketRegime.EXTREME.value] == 0.25
+        assert MarketRegime.NORMAL.value not in new_weights
+
+        new_allowed = set(by_path[allowed_path].new_value)
+        assert MarketRegime.TRENDING_DOWN.value not in new_allowed
+        assert MarketRegime.TRENDING_UP.value in new_allowed
+        assert MarketRegime.LOW_VOLATILITY.value in new_allowed
+        assert MarketRegime.NORMAL.value in new_allowed
+        assert MarketRegime.RANGING.value in new_allowed
+
+    def test_existing_allowed_regimes_subset_removes_only_losing_and_avoids_noop(self):
+        base_ts = 1781085600.0
+        trades = _make_regime_trades(
+            "StratA", MarketRegime.TRENDING_DOWN.value, wins=0, losses=5, start_ts=base_ts
+        )
+        strategies = [
+            {
+                "name": "StratA",
+                "weight": 1.0,
+                "allowed_regimes": [MarketRegime.TRENDING_UP.value, MarketRegime.TRENDING_DOWN.value],
+            }
+        ]
+
+        changes = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=strategies,
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        allowed_change = next(
+            c for c in changes if c.path == "assets.BTC_USD.strategies.StratA.allowed_regimes"
+        )
+        assert allowed_change.new_value == [MarketRegime.TRENDING_UP.value]
+
+        # Re-running against already-updated config emits no duplicate changes.
+        unchanged = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=[
+                {
+                    "name": "StratA",
+                    "weight": 1.0,
+                    "regime_weights": {MarketRegime.TRENDING_DOWN.value: 0.0},
+                    "allowed_regimes": [MarketRegime.TRENDING_UP.value],
+                }
+            ],
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        assert not unchanged
