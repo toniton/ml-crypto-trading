@@ -971,3 +971,126 @@ class TestBuildRegimeChanges:
             min_trades_per_regime=5,
         )
         assert not unchanged
+
+    def test_oos_evaluation_applies_proposed_regime_weights(self):
+        base_ts = datetime(2026, 6, 10, 10, 0, 0, tzinfo=timezone.utc).timestamp()
+        # In-sample (10 trades, all at 10:00 UTC): 5 winning in TRENDING_UP, 5 losing in TRENDING_DOWN.
+        in_sample = _make_regime_trades(
+            "StratA", MarketRegime.TRENDING_UP.value, wins=5, losses=0, start_ts=base_ts
+        ) + _make_regime_trades(
+            "StratA", MarketRegime.TRENDING_DOWN.value, wins=0, losses=5, start_ts=base_ts + 20_000
+        )
+        # Keep timestamps in same hour (10:xx UTC) by spacing 60s so window optimization matches.
+        for idx, trade in enumerate(in_sample):
+            in_sample[idx] = _make_trade(
+                entry_price=trade.entry_price,
+                exit_price=trade.exit_price,
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + idx * 60,
+                entry_regime=trade.entry_regime,
+            )
+
+        # Out-of-sample (last 4 trades): 2 wins in TRENDING_UP, 2 losses in TRENDING_DOWN.
+        oos_trades = [
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("120"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + 1000 + idx * 60,
+                entry_regime=MarketRegime.TRENDING_UP.value,
+            )
+            for idx in range(2)
+        ] + [
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("80"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + 1200 + idx * 60,
+                entry_regime=MarketRegime.TRENDING_DOWN.value,
+            )
+            for idx in range(2)
+        ]
+
+        cfg = {"strategies": [{"name": "StratA", "weight": 2.0, "allowed_regimes": None}]}
+        _, _, baseline_eval = StrategyOptimizer.evaluate_candidate_diagnostics(
+            current_asset_config=cfg,
+            trades=in_sample + oos_trades,
+            timezone_str="UTC",
+            train_ratio=0.72,
+        )
+        assert baseline_eval is not None
+        assert baseline_eval.baseline_metrics.trades_count == 4
+        # Proposed regime_weights disable TRENDING_DOWN (0.0), skipping the 2 OOS losing trades.
+        assert baseline_eval.proposed_metrics.trades_count == 2
+        assert baseline_eval.proposed_metrics.net_pnl > baseline_eval.baseline_metrics.net_pnl
+        assert baseline_eval.demonstrates_improvement is True
+
+    def test_oos_evaluation_applies_baseline_and_pruned_allowed_regimes(self):
+        base_ts = datetime(2026, 6, 10, 10, 0, 0, tzinfo=timezone.utc).timestamp()
+        in_sample = [
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("120") if idx < 5 else Decimal("80"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + idx * 60,
+                entry_regime=(
+                    MarketRegime.TRENDING_UP.value if idx < 5 else MarketRegime.TRENDING_DOWN.value
+                ),
+            )
+            for idx in range(10)
+        ]
+        # OOS has 1 TRENDING_UP win, 1 TRENDING_DOWN loss, and 1 ILLIQUID trade (excluded by baseline allow-list).
+        oos_trades = [
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("120"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + 1000,
+                entry_regime=MarketRegime.TRENDING_UP.value,
+            ),
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("80"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + 1060,
+                entry_regime=MarketRegime.TRENDING_DOWN.value,
+            ),
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("70"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + 1120,
+                entry_regime=MarketRegime.ILLIQUID.value,
+            ),
+        ]
+
+        cfg = {
+            "strategies": [
+                {
+                    "name": "StratA",
+                    "weight": 1.0,
+                    "allowed_regimes": [
+                        MarketRegime.TRENDING_UP.value,
+                        MarketRegime.TRENDING_DOWN.value,
+                    ],
+                }
+            ]
+        }
+        _, _, baseline_eval = StrategyOptimizer.evaluate_candidate_diagnostics(
+            current_asset_config=cfg,
+            trades=in_sample + oos_trades,
+            timezone_str="UTC",
+            train_ratio=0.77,
+        )
+        assert baseline_eval is not None
+        # Baseline allow-list excludes ILLIQUID (2 OOS trades); proposed prunes TRENDING_DOWN too (1 OOS trade).
+        assert baseline_eval.baseline_metrics.trades_count == 2
+        assert baseline_eval.proposed_metrics.trades_count == 1
+        assert baseline_eval.proposed_metrics.net_pnl > baseline_eval.baseline_metrics.net_pnl
