@@ -83,6 +83,7 @@ from src.server.routes.runtime_debug_routes import create_runtime_debug_router
 from src.server.routes.timeline_routes import create_timeline_router
 from src.server.routes.evidence_proposal_routes import create_evidence_proposal_router
 from src.server.routes.promotion_routes import create_promotion_router
+from src.server.routes.research_routes import create_research_router
 from src.server.routes.drift_routes import create_drift_router
 from src.server.routes.scorecard_routes import create_scorecard_router
 from src.server.services.drift_application_service import DriftApplicationService
@@ -92,6 +93,7 @@ from src.server.services.evidence_proposal_application_service import (
 )
 from src.server.services.main_promotion_service import MainPromotionService
 from src.server.services.promotion_policy import PromotionPolicy
+from src.server.services.research_report_service import ResearchReportService
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
 from src.simulation.live_market_data_provider import LiveSimulationMarketDataProvider
@@ -554,6 +556,14 @@ class ChatApp:
             if report is None:
                 raise RuntimeError("Live-vs-backtest drift detection is unavailable on this engine instance.")
             return report
+
+        research_report_service = ResearchReportService(
+            db_manager=db_manager,
+            drift_detect_fn=_detect_live_drift,
+            vcs_service=vcs,
+        )
+        app.state.research_report_service = research_report_service
+        app.include_router(create_research_router())
 
         drift_service = DriftApplicationService(
             detect_fn=_detect_live_drift,
