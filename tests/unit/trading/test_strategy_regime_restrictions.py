@@ -150,6 +150,79 @@ class TestStrategyConfigAllowedRegimes:
             )
 
 
+class TestStrategyConfigRegimeWeights:
+    def test_defaults_to_none_and_preserves_empty_dict(self) -> None:
+        default_cfg = StrategyConfig(
+            name="TestStrat",
+            type=StrategyType.DYNAMIC,
+            action=TradeAction.BUY,
+            expression="close > 0",
+        )
+        empty_cfg = StrategyConfig(
+            name="TestStrat",
+            type=StrategyType.DYNAMIC,
+            action=TradeAction.BUY,
+            expression="close > 0",
+            regime_weights={},
+        )
+        assert default_cfg.regime_weights is None
+        assert empty_cfg.regime_weights == {}
+
+    def test_normalizes_case_insensitive_keys_and_comma_weights(self) -> None:
+        cfg = StrategyConfig(
+            name="TestStrat",
+            type=StrategyType.DYNAMIC,
+            action=TradeAction.BUY,
+            expression="close > 0",
+            regime_weights={
+                "trending_up": "1,5",
+                " Ranging ": 0.5,
+                MarketRegime.TRENDING_DOWN: 0.0,
+            },
+        )
+        assert cfg.regime_weights == {
+            MarketRegime.TRENDING_UP: 1.5,
+            MarketRegime.RANGING: 0.5,
+            MarketRegime.TRENDING_DOWN: 0.0,
+        }
+
+    def test_rejects_duplicate_keys_after_case_folding(self) -> None:
+        with pytest.raises(ValidationError):
+            StrategyConfig(
+                name="TestStrat",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 0",
+                regime_weights={"trending_up": 1.0, "TRENDING_UP": 2.0},
+            )
+
+    def test_rejects_invalid_key_and_out_of_bounds_weights(self) -> None:
+        with pytest.raises(ValidationError):
+            StrategyConfig(
+                name="TestStrat",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 0",
+                regime_weights={"not_a_regime": 1.0},
+            )
+        with pytest.raises(ValidationError):
+            StrategyConfig(
+                name="TestStrat",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 0",
+                regime_weights={"trending_up": -0.1},
+            )
+        with pytest.raises(ValidationError):
+            StrategyConfig(
+                name="TestStrat",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 0",
+                regime_weights={"trending_up": 10.1},
+            )
+
+
 class TestStrategyResolverAllowedRegimes:
     def test_dynamic_strategy_propagates_allowed_regimes(self) -> None:
         asset = _make_asset(

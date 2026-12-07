@@ -109,18 +109,26 @@ class StrategyConfig(BaseModel):
             return float(value.replace(",", ".").strip())
         return value
 
-
     @field_validator("regime_weights", mode="before")
     @classmethod
     def _parse_regime_weights(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
-        parsed: dict[Any, Any] = {}
+        parsed: dict[MarketRegime, Any] = {}
         for key, weight_val in value.items():
+            regime = (
+                key
+                if isinstance(key, MarketRegime)
+                else MarketRegime(str(key).strip().upper())
+            )
+            if regime in parsed:
+                raise ValueError(
+                    f"Duplicate regime key '{regime.value}' in regime_weights"
+                )
             if isinstance(weight_val, str):
-                parsed[key] = float(weight_val.replace(",", ".").strip())
+                parsed[regime] = float(weight_val.replace(",", ".").strip())
             else:
-                parsed[key] = weight_val
+                parsed[regime] = weight_val
         return parsed
 
     @field_validator("regime_weights")

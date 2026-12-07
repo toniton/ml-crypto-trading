@@ -29,6 +29,7 @@ from src.server.services.main_promotion_service import MainPromotionService
 from src.server.services.promotion_policy import PromotionPolicy
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
+from src.trading.regimes.market_regime import MarketRegime
 
 
 class DummyDbManager:
@@ -135,6 +136,90 @@ class TestPromotionHardening:
             {},
         )
         assert CanonicalConfigService.compute_hash(config_a) != CanonicalConfigService.compute_hash(config_b)
+
+    def test_canonical_config_preserves_and_hashes_regime_weights(self):
+        base_cfg = CanonicalConfigService.build_effective_config(
+            {
+                "candidate_id": "c1",
+                "strategies": [
+                    {"name": "A", "weight": 1.0, "type": "DYNAMIC"}
+                ],
+            },
+            {},
+        )
+        candidate_cfg = CanonicalConfigService.build_effective_config(
+            {
+                "candidate_id": "c1",
+                "strategies": [
+                    {
+                        "name": "A",
+                        "weight": 1.0,
+                        "type": "DYNAMIC",
+                        "regime_weights": {
+                            "trending_down": 0.0,
+                            "RANGING": "1,5",
+                        },
+                        "allowed_regimes": ["trending_up", "ranging"],
+                    }
+                ],
+            },
+            {},
+        )
+        equivalent_cfg = CanonicalConfigService.build_effective_config(
+            {
+                "candidate_id": "c1",
+                "strategies": [
+                    {
+                        "name": "A",
+                        "weight": 1.0,
+                        "type": "DYNAMIC",
+                        "regime_weights": {
+                            MarketRegime.RANGING: 1.5,
+                            MarketRegime.TRENDING_DOWN: 0.0,
+                        },
+                        "allowed_regimes": [
+                            MarketRegime.RANGING,
+                            MarketRegime.TRENDING_UP,
+                        ],
+                    }
+                ],
+            },
+            {},
+        )
+
+        assert candidate_cfg["strategies"][0]["regime_weights"] == {
+            "RANGING": 1.5,
+            "TRENDING_DOWN": 0.0,
+        }
+        assert candidate_cfg["strategies"][0]["allowed_regimes"] == [
+            "RANGING",
+            "TRENDING_UP",
+        ]
+        assert CanonicalConfigService.compute_hash(
+            base_cfg
+        ) != CanonicalConfigService.compute_hash(candidate_cfg)
+        assert CanonicalConfigService.compute_hash(
+            candidate_cfg
+        ) == CanonicalConfigService.compute_hash(equivalent_cfg)
+
+    def test_canonical_config_omits_empty_regime_settings(self):
+        cfg = CanonicalConfigService.build_effective_config(
+            {
+                "candidate_id": "c1",
+                "strategies": [
+                    {
+                        "name": "A",
+                        "weight": 1.0,
+                        "type": "DYNAMIC",
+                        "regime_weights": {},
+                        "allowed_regimes": [],
+                    }
+                ],
+            },
+            {},
+        )
+        assert "regime_weights" not in cfg["strategies"][0]
+        assert "allowed_regimes" not in cfg["strategies"][0]
 
     def test_validate_commit_hash_rejects_head_and_short_strings(self):
         assert CanonicalConfigService.validate_commit_hash("HEAD") is False
