@@ -222,6 +222,20 @@ class TestStrategyConfigRegimeWeights:
                 regime_weights={"trending_up": 10.1},
             )
 
+    @pytest.mark.parametrize(
+        "bad_weight",
+        [float("nan"), float("inf"), float("-inf"), "nan"],
+    )
+    def test_rejects_non_finite_regime_weights(self, bad_weight: float | str) -> None:
+        with pytest.raises(ValidationError):
+            StrategyConfig(
+                name="TestStrat",
+                type=StrategyType.DYNAMIC,
+                action=TradeAction.BUY,
+                expression="close > 0",
+                regime_weights={"trending_up": bad_weight},
+            )
+
 
 class TestStrategyResolverAllowedRegimes:
     def test_dynamic_strategy_propagates_allowed_regimes(self) -> None:

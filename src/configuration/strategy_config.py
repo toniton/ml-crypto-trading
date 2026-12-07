@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
+import math
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -139,9 +140,10 @@ class StrategyConfig(BaseModel):
         if value is None:
             return None
         for regime, weight_val in value.items():
-            if weight_val < 0.0 or weight_val > 10.0:
+            if not math.isfinite(weight_val) or weight_val < 0.0 or weight_val > 10.0:
                 raise ValueError(
-                    f"Regime weight for '{regime.value}' must be between 0.0 and 10.0, got {weight_val}"
+                    f"Regime weight for '{regime.value}' must be a finite number "
+                    f"between 0.0 and 10.0, got {weight_val}"
                 )
         return value
 
