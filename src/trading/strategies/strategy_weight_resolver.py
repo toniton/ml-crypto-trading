@@ -105,6 +105,9 @@ class StrategyWeightResolver:
         if not strategy.enabled:
             return 0.0, "Strategy disabled"
 
+        if strategy.weight <= 0.0:
+            return 0.0, "Non-positive strategy weight"
+
         schedule = strategy.schedule
         if schedule is not None and (
             not schedule.windows or not cls.is_schedule_active(schedule, timestamp)

@@ -1094,3 +1094,30 @@ class TestBuildRegimeChanges:
         assert baseline_eval.baseline_metrics.trades_count == 2
         assert baseline_eval.proposed_metrics.trades_count == 1
         assert baseline_eval.proposed_metrics.net_pnl > baseline_eval.baseline_metrics.net_pnl
+
+    def test_zero_base_weight_stays_inactive_even_with_positive_regime_override(self):
+        base_ts = datetime(2026, 6, 10, 10, 0, 0, tzinfo=timezone.utc).timestamp()
+        trade = _make_trade(
+            entry_price=Decimal("100"),
+            exit_price=Decimal("120"),
+            winning_strategy="StratA",
+            entry_strategy_attributions={"StratA": 1.0},
+            entry_timestamp=base_ts,
+            entry_regime=MarketRegime.TRENDING_UP.value,
+        )
+        regime_settings = StrategyOptimizer._extract_regime_settings(  # pylint: disable=protected-access
+            [
+                {
+                    "name": "StratA",
+                    "weight": 0.0,
+                    "regime_weights": {MarketRegime.TRENDING_UP.value: 2.0},
+                }
+            ]
+        )
+        weighted = StrategyOptimizer._calculate_trade_weighted_net(  # pylint: disable=protected-access
+            trade=trade,
+            weights={"StratA": 0.0},
+            avg_w=1.0,
+            regime_settings=regime_settings,
+        )
+        assert weighted is None

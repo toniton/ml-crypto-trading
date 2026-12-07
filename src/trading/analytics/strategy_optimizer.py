@@ -1144,6 +1144,9 @@ class StrategyOptimizer:
                     trade.entry_timestamp, strategy_windows[strat], timezone_str
                 ):
                     continue
+            base_weight = float(weights.get(strat, 1.0))
+            if base_weight <= 0.0:
+                continue
             if regime_settings is not None:
                 allowed_set = regime_settings.allowed_regimes.get(strat)
                 if allowed_set and (trade_regime is None or trade_regime not in allowed_set):
@@ -1159,9 +1162,9 @@ class StrategyOptimizer:
                     if effective_weight <= 0.0:
                         continue
                 else:
-                    effective_weight = float(weights.get(strat, 1.0))
+                    effective_weight = base_weight
             else:
-                effective_weight = float(weights.get(strat, 1.0))
+                effective_weight = base_weight
             any_active = True
             strat_mult += effective_weight * float(share)
 
