@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import threading
 import uuid
 from dataclasses import dataclass
@@ -7,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
 
+from api.interfaces.candle import Candle
+from api.interfaces.market_data import MarketData
 from api.interfaces.promotion import (
     CreateSimulatedRunRequest,
     PromotionLifecycleState,
@@ -28,6 +31,8 @@ from src.server.services.promotion_policy import PromotionPolicy
 from src.server.services.simulation_report_service import SimulationReportService
 from src.simulation.simulated_account import SimulatedAccount
 from src.simulation.simulated_rest_manager import SimulatedRestManager
+from src.trading.regimes.market_regime import MarketRegime
+from src.trading.regimes.market_regime_detector import MarketRegimeDetector
 from src.vcs.application.service import VCSService
 
 
@@ -471,6 +476,9 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
             base_mkt_price = 50000.0
             step_idx = 0
             planned_end = datetime.now(timezone.utc) + timedelta(hours=effective_duration)
+            regime_detector = MarketRegimeDetector()
+            tick_candles: list[Candle] = []
+            prev_tick_price: Optional[float] = None
 
             diagnostics = {
                 "missed_ticks": 0,
@@ -503,6 +511,15 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     diagnostics["missed_ticks"] = int(diagnostics.get("missed_ticks", 0)) + 1
                     diagnostics["telemetry_available"] = False
 
+                current_regime = self._detect_simulated_regime(
+                    regime_detector=regime_detector,
+                    tick_candles=tick_candles,
+                    tick_price=tick_price,
+                    prev_price=prev_tick_price,
+                    timestamp=datetime.now(timezone.utc).timestamp(),
+                )
+                prev_tick_price = tick_price
+
                 self._execute_simulated_step(
                     step_idx=step_idx,
                     exchange=exchange,
@@ -520,6 +537,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     equity_out=cand_equity_curve,
                     prefix="cand",
                     diagnostics=diagnostics,
+                    active_regime=current_regime,
                 )
 
                 self._execute_simulated_step(
@@ -539,6 +557,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     equity_out=base_equity_curve,
                     prefix="base",
                     diagnostics=diagnostics,
+                    active_regime=current_regime,
                 )
 
                 step_idx += 1
@@ -638,6 +657,99 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         return synthetic, False
 
     @staticmethod
+    def _coerce_regime(regime: Optional[MarketRegime | str]) -> Optional[MarketRegime]:
+        if regime is None:
+            return None
+        if isinstance(regime, MarketRegime):
+            return regime
+        try:
+            return MarketRegime(str(regime).strip().upper())
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _detect_simulated_regime(
+            regime_detector: MarketRegimeDetector,
+            tick_candles: list[Candle],
+            tick_price: float,
+            prev_price: Optional[float],
+            timestamp: float,
+    ) -> MarketRegime:
+        open_val = prev_price if prev_price is not None else tick_price
+        open_p = Decimal(str(open_val))
+        close_p = Decimal(str(tick_price))
+        high_p = max(open_p, close_p)
+        low_p = min(open_p, close_p)
+        tick_candles.append(
+            Candle(
+                open=open_p,
+                low=low_p,
+                high=high_p,
+                close=close_p,
+                start_time=timestamp,
+                volume=Decimal("1"),
+            )
+        )
+        if len(tick_candles) > MarketRegimeDetector.DEFAULT_PERIOD:
+            del tick_candles[0]
+        market_data = MarketData(
+            volume=Decimal("1"),
+            high_price=high_p,
+            low_price=low_p,
+            close_price=close_p,
+            timestamp=timestamp,
+        )
+        return regime_detector.detect(tick_candles, market_data).regime
+
+    @staticmethod
+    def _parse_float_weight(raw_value: Any) -> float:
+        if isinstance(raw_value, str):
+            return float(raw_value.replace(",", ".").strip())
+        return float(raw_value)
+
+    @classmethod
+    def _resolve_simulated_strategy_weight(
+            cls,
+            strategy: dict[str, Any],
+            active_regime: Optional[MarketRegime | str],
+    ) -> float:
+        if strategy.get("enabled", True) is False:
+            return 0.0
+
+        base_weight = cls._parse_float_weight(strategy.get("weight", 1.0))
+        if not math.isfinite(base_weight) or base_weight <= 0.0:
+            return 0.0
+
+        resolved_regime = cls._coerce_regime(active_regime)
+        raw_allowed = strategy.get("allowed_regimes")
+        if isinstance(raw_allowed, (list, tuple, set, frozenset)) and raw_allowed:
+            allowed_set = {
+                coerced
+                for item in raw_allowed
+                if (coerced := cls._coerce_regime(item)) is not None
+            }
+            if allowed_set and (
+                resolved_regime is None or resolved_regime not in allowed_set
+            ):
+                return 0.0
+
+        raw_regime_weights = strategy.get("regime_weights")
+        if (
+            resolved_regime is not None
+            and resolved_regime is not MarketRegime.UNKNOWN
+            and isinstance(raw_regime_weights, dict)
+            and raw_regime_weights
+        ):
+            for key, override_val in raw_regime_weights.items():
+                if cls._coerce_regime(key) is resolved_regime:
+                    override_weight = cls._parse_float_weight(override_val)
+                    if not math.isfinite(override_weight) or override_weight <= 0.0:
+                        return 0.0
+                    return override_weight
+
+        return base_weight
+
+    @staticmethod
     def _execute_simulated_step(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals,too-many-branches,too-many-statements
             step_idx: int,
             exchange: str,
@@ -655,6 +767,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
             equity_out: list[float],
             prefix: str,
             diagnostics: dict[str, Any],
+            active_regime: Optional[MarketRegime | str] = None,
     ) -> None:
         cash = float(account.get_balance(quote_curr))
         crypto = float(account.get_balance(base_curr))
@@ -683,9 +796,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         for s in strategies:
             if not isinstance(s, dict):
                 continue
-            if s.get("enabled", True) is False:
-                continue
-            w = float(s.get("weight", 1.0))
+            w = SimulationOrchestrator._resolve_simulated_strategy_weight(s, active_regime)
             if w <= 0.0:
                 continue
             expr = str(s.get("expression", "")).strip().lower()

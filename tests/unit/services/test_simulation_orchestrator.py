@@ -23,7 +23,10 @@ from src.server.services.promotion_policy import PromotionPolicy
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
 from src.simulation.live_market_data_provider import LiveSimulationMarketDataProvider
+from src.simulation.simulated_account import SimulatedAccount
+from src.simulation.simulated_rest_manager import SimulatedRestManager
 from src.trading.events import MarketDataEvent
+from src.trading.regimes.market_regime import MarketRegime
 
 
 class DummyDbManager:
@@ -415,3 +418,315 @@ class TestSimulationExchangeAndTickResolution:  # pylint: disable=protected-acce
         )
         assert price == 50000.0
         assert is_live is False
+
+
+class TestSimulationRegimeEnforcement:  # pylint: disable=protected-access
+    def test_resolve_simulated_strategy_weight_enforces_regime_weights_and_base_guard(self) -> None:
+        strategy = {
+            "name": "Momentum",
+            "weight": 0.5,
+            "regime_weights": {"trending_up": 1.5, "TRENDING_DOWN": 0.0},
+        }
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                strategy, MarketRegime.TRENDING_UP
+            )
+            == 1.5
+        )
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                strategy, "TRENDING_DOWN"
+            )
+            == 0.0
+        )
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                strategy, MarketRegime.RANGING
+            )
+            == 0.5
+        )
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                strategy, MarketRegime.UNKNOWN
+            )
+            == 0.5
+        )
+        assert SimulationOrchestrator._resolve_simulated_strategy_weight(strategy, None) == 0.5
+
+        zero_base = {
+            "name": "DisabledBase",
+            "weight": 0.0,
+            "regime_weights": {"TRENDING_UP": 2.0},
+        }
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                zero_base, MarketRegime.TRENDING_UP
+            )
+            == 0.0
+        )
+
+    def test_resolve_simulated_strategy_weight_enforces_allowed_regimes(self) -> None:
+        strategy = {
+            "name": "TrendOnly",
+            "weight": 1.0,
+            "regime_weights": {"TRENDING_UP": 1.8},
+            "allowed_regimes": ["TRENDING_UP"],
+        }
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                strategy, MarketRegime.TRENDING_UP
+            )
+            == 1.8
+        )
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                strategy, MarketRegime.RANGING
+            )
+            == 0.0
+        )
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                strategy, MarketRegime.UNKNOWN
+            )
+            == 0.0
+        )
+        assert SimulationOrchestrator._resolve_simulated_strategy_weight(strategy, None) == 0.0
+
+    def test_execute_simulated_step_applies_regime_weights_and_allowed_regimes(self) -> None:
+        weighted_cfg = {
+            "consensus": {"buy": 1.0, "sell": 1.0},
+            "strategies": [
+                {
+                    "name": "AdaptiveBuy",
+                    "weight": 0.5,
+                    "type": "DYNAMIC",
+                    "action": "BUY",
+                    "regime_weights": {"TRENDING_UP": 1.5, "TRENDING_DOWN": 0.0},
+                }
+            ],
+        }
+        account = SimulatedAccount(initial_balance=Decimal("10000"))
+        rest_manager = SimulatedRestManager(account)
+        trades: list[dict[str, object]] = []
+        equity = [10000.0]
+        diagnostics = {"order_simulation_failures": 0, "runtime_errors_count": 0}
+
+        # RANGING falls back to base weight 0.5 < required consensus 1.0 -> skipped
+        SimulationOrchestrator._execute_simulated_step(
+            step_idx=0,
+            exchange="BACKTEST",
+            ticker="BTC_USD",
+            base_curr="BTC",
+            quote_curr="USD",
+            tick_price=50000.0,
+            slippage=0.0,
+            fee_rate=0.001,
+            effective_config=weighted_cfg,
+            rest_manager=rest_manager,
+            account=account,
+            inventory_lots=[],
+            trades_out=trades,
+            equity_out=equity,
+            prefix="test",
+            diagnostics=diagnostics,
+            active_regime=MarketRegime.RANGING,
+        )
+        assert not trades
+
+        # TRENDING_UP boosts weight to 1.5 >= required consensus 1.0 -> executed
+        SimulationOrchestrator._execute_simulated_step(
+            step_idx=0,
+            exchange="BACKTEST",
+            ticker="BTC_USD",
+            base_curr="BTC",
+            quote_curr="USD",
+            tick_price=50000.0,
+            slippage=0.0,
+            fee_rate=0.001,
+            effective_config=weighted_cfg,
+            rest_manager=rest_manager,
+            account=account,
+            inventory_lots=[],
+            trades_out=trades,
+            equity_out=equity,
+            prefix="test",
+            diagnostics=diagnostics,
+            active_regime=MarketRegime.TRENDING_UP,
+        )
+        assert len(trades) == 1
+
+        # Restricted strategy is blocked when active regime is outside allowed_regimes
+        restricted_cfg = {
+            "consensus": {"buy": 1.0, "sell": 1.0},
+            "strategies": [
+                {
+                    "name": "GatedBuy",
+                    "weight": 1.5,
+                    "type": "DYNAMIC",
+                    "action": "BUY",
+                    "allowed_regimes": ["TRENDING_UP"],
+                }
+            ],
+        }
+        gated_trades: list[dict[str, object]] = []
+        SimulationOrchestrator._execute_simulated_step(
+            step_idx=0,
+            exchange="BACKTEST",
+            ticker="BTC_USD",
+            base_curr="BTC",
+            quote_curr="USD",
+            tick_price=50000.0,
+            slippage=0.0,
+            fee_rate=0.001,
+            effective_config=restricted_cfg,
+            rest_manager=rest_manager,
+            account=account,
+            inventory_lots=[],
+            trades_out=gated_trades,
+            equity_out=[10000.0],
+            prefix="test",
+            diagnostics=diagnostics,
+            active_regime=MarketRegime.RANGING,
+        )
+        assert not gated_trades
+
+    def test_simulated_run_detects_regime_and_gates_candidate_vs_baseline(self) -> None:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SqlAlchemyDatabaseManager.BaseTableModel.metadata.create_all(
+            engine,
+            tables=[
+                ExperimentDao.__table__,
+                SimulatedRunDao.__table__,
+                SimulationReportDao.__table__,
+                PromotionAuditEventDao.__table__,
+            ],
+        )
+        session_factory = sessionmaker(bind=engine)
+        db_manager = DummyDbManager(session_factory)
+
+        mock_vcs = MagicMock()
+        mock_vcs.checkout.return_value = {
+            "assets": [
+                {
+                    "ticker_symbol": "BTC_USD",
+                    "strategies": [
+                        {
+                            "name": "TrendBreakout",
+                            "weight": 1.5,
+                            "type": "DYNAMIC",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        with db_manager.get_unit_of_work() as uow:
+            exp_repo = uow.get_repository(PostgresExperimentRepository)
+            exp_repo.save_experiment(
+                experiment_id="exp_regime_sim",
+                name="Regime Simulation Experiment",
+                ticker_symbol="BTC_USD",
+                branch_id="exp-regime-sim",
+                base_commit_hash="a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+                status="DRAFT",
+                spec={
+                    "candidates": [
+                        {
+                            "candidate_id": "cand_regime_gated",
+                            "name": "Regime Gated Candidate",
+                            "strategies": [
+                                {
+                                    "name": "TrendBreakout",
+                                    "weight": 1.5,
+                                    "type": "DYNAMIC",
+                                    "allowed_regimes": ["TRENDING_DOWN"],
+                                    "regime_weights": {"TRENDING_UP": 0.0},
+                                }
+                            ],
+                            "candidate_commit_hash": "b1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+                        }
+                    ]
+                },
+                run_bindings=[{"run_id": "prior_bt_1"}],
+            )
+
+        policy = PromotionPolicy(min_trades=2)
+        report_service = SimulationReportService(db_manager, policy)
+        tick_step = 0
+
+        def trending_up_feed(_exchange: str, _ticker: str) -> MarketData:
+            nonlocal tick_step
+            price = Decimal(str(50000.0 + (800.0 * tick_step)))
+            tick_step += 1
+            return MarketData(
+                volume=Decimal("10"),
+                high_price=price,
+                low_price=price,
+                close_price=price,
+                timestamp=1_700_000_000.0 + tick_step,
+            )
+
+        orchestrator = SimulationOrchestrator(
+            db_manager=db_manager,
+            report_service=report_service,
+            vcs_service=mock_vcs,
+            policy=policy,
+            market_data_provider=trending_up_feed,
+        )
+        # Candidate checkout preserves allowed_regimes=["TRENDING_DOWN"] whereas baseline checkout does not.
+        mock_vcs.checkout.side_effect = [
+            mock_vcs.checkout.return_value,
+            {
+                "assets": [
+                    {
+                        "ticker_symbol": "BTC_USD",
+                        "strategies": [
+                            {
+                                "name": "TrendBreakout",
+                                "weight": 1.5,
+                                "type": "DYNAMIC",
+                                "allowed_regimes": ["TRENDING_DOWN"],
+                                "regime_weights": {"TRENDING_UP": 0.0},
+                            }
+                        ],
+                    }
+                ]
+            },
+        ]
+
+        try:
+            req = CreateSimulatedRunRequest(
+                experiment_id="exp_regime_sim",
+                candidate_id="cand_regime_gated",
+                market_data=SimulatedRunMarketDataSpec(
+                    ticker_symbol="BTC_USD",
+                    duration_hours=3,
+                    real_time=False,
+                ),
+            )
+            res = orchestrator.start_simulated_run(req)
+            run_id = res["run_id"]
+            for _ in range(30):
+                time.sleep(0.1)
+                run = orchestrator.get_simulated_run(run_id)
+                if run and run["status"] == "REPORT_READY":
+                    break
+
+            cand_report = report_service.get_report_by_run(run_id)
+            run_record = orchestrator.get_simulated_run(run_id)
+            assert run_record is not None
+            base_report = report_service.get_report_by_run(run_record["baseline_run_id"])
+            assert cand_report is not None
+            assert base_report is not None
+            assert base_report["summary_metrics"]["executed_trades"] >= 6
+            assert cand_report["summary_metrics"]["executed_trades"] == 0
+        finally:
+            for active_run_id in list(orchestrator._cancellation_events.keys()):
+                orchestrator.cancel_simulated_run(active_run_id)
+            for thread in list(orchestrator._active_threads.values()):
+                thread.join(timeout=1.0)
+            engine.dispose()
