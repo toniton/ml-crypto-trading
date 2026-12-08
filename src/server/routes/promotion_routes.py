@@ -8,8 +8,10 @@ from fastapi import APIRouter, HTTPException, Request, status
 from api.interfaces.promotion import (
     CreateSimulatedRunRequest,
     PromoteToMainRequest,
+    UpdatePromotionPolicyRequest,
 )
 from src.server.services.main_promotion_service import MainPromotionService
+from src.server.services.promotion_policy_service import PromotionPolicyService
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
 from src.server.services.simulation_report_service import SimulationReportService
 
@@ -97,6 +99,33 @@ def create_promotion_router() -> APIRouter:
     async def approve_promotion_endpoint(req_body: PromoteToMainRequest, request: Request):
         promo_srv: MainPromotionService = request.app.state.main_promotion_service
         return await _run_action("Failed to promote to main", promo_srv.promote_to_main, req_body)
+
+    @router.get("/api/v1/promotions/policy")
+    async def get_promotion_policy_endpoint(request: Request):
+        policy_srv: PromotionPolicyService = request.app.state.promotion_policy_service
+        return await _run_action(
+            "Failed to load promotion policy",
+            lambda: policy_srv.get_policy_config().model_dump(mode="json"),
+        )
+
+    @router.put("/api/v1/promotions/policy")
+    async def update_promotion_policy_endpoint(
+            req_body: UpdatePromotionPolicyRequest,
+            request: Request,
+    ):
+        policy_srv: PromotionPolicyService = request.app.state.promotion_policy_service
+        return await _run_action(
+            "Failed to update promotion policy",
+            lambda: policy_srv.update_policy(req_body).model_dump(mode="json"),
+        )
+
+    @router.post("/api/v1/promotions/policy/reset")
+    async def reset_promotion_policy_endpoint(request: Request, actor: str = "operator"):
+        policy_srv: PromotionPolicyService = request.app.state.promotion_policy_service
+        return await _run_action(
+            "Failed to reset promotion policy",
+            lambda: policy_srv.reset_policy(actor=actor).model_dump(mode="json"),
+        )
 
     @router.get("/api/v1/promotions/audit")
     async def list_promotion_audit_endpoint(

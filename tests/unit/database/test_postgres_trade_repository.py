@@ -138,6 +138,30 @@ class TestPostgresTradeRepositoryGetByTickerSymbol:
 
         assert result[0].ticker_symbol == "BTC_USD"
 
+    def test_get_recent_by_ticker_symbol_orders_desc_limits_and_returns_chronological(self):
+        session = MagicMock()
+        older = build_trade_dao(trade_id="t-old", ticker_symbol="BTC_USD")
+        newer = build_trade_dao(trade_id="t-new", ticker_symbol="BTC_USD")
+        query = session.query.return_value
+        filtered = query.filter.return_value
+        ordered = filtered.order_by.return_value
+        limited = ordered.limit.return_value
+        # Desc query returns newest first; repository reverses back to chronological order.
+        limited.all.return_value = [newer, older]
+
+        repo = PostgresTradeRepository(database_session=session)
+        result = repo.get_recent_by_ticker_symbol("BTC_USD", limit=200)
+
+        ordered.limit.assert_called_once_with(200)
+        assert [t.trade_id for t in result] == ["t-old", "t-new"]
+
+    def test_get_recent_by_ticker_symbol_returns_empty_for_non_positive_limit(self):
+        session = MagicMock()
+        repo = PostgresTradeRepository(database_session=session)
+
+        assert not repo.get_recent_by_ticker_symbol("BTC_USD", limit=0)
+        session.query.assert_not_called()
+
 
 class TestPostgresTradeRepositoryGetByExitRange:
     def test_get_by_exit_range_returns_matching_trades(self):

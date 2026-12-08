@@ -125,7 +125,11 @@ class BacktestExecutionEngine(ApplicationLoggingMixin):
             order.fees = fee
             order.fill_price = executed_price
 
-        slippage_per_unit = executed_price - market_price
+        slippage_per_unit = (
+            executed_price - market_price
+            if pending.trade_action == TradeAction.BUY
+            else market_price - executed_price
+        )
         slippage_cost = slippage_per_unit * pending.quantity
 
         result = ExecutionResult(

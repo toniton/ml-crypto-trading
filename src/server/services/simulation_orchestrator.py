@@ -28,6 +28,7 @@ from src.database.repositories.providers.postgres_promotion_repository import (
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.server.services.canonical_config import CanonicalConfigService
 from src.server.services.promotion_policy import PromotionPolicy
+from src.server.services.promotion_policy_service import PromotionPolicyService
 from src.server.services.simulation_report_service import SimulationReportService
 from src.simulation.simulated_account import SimulatedAccount
 from src.simulation.simulated_rest_manager import SimulatedRestManager
@@ -59,11 +60,13 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
             vcs_service: Optional[VCSService] = None,
             policy: Optional[PromotionPolicy] = None,
             market_data_provider: Optional[Any] = None,
+            policy_service: Optional[PromotionPolicyService] = None,
     ) -> None:
         self._db_manager = db_manager
         self._report_service = report_service
         self._vcs_service = vcs_service
         self._policy = policy or PromotionPolicy()
+        self._policy_service = policy_service
         self._market_data_provider = market_data_provider
 
         self._lock = threading.Lock()
@@ -71,6 +74,11 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         self._conclude_events: dict[str, threading.Event] = {}
         self._active_threads: dict[str, threading.Thread] = {}
         self._active_accounts: dict[str, SimulatedAccount] = {}
+
+    def _get_policy(self) -> PromotionPolicy:
+        if self._policy_service is not None:
+            return self._policy_service.get_active_policy()
+        return self._policy
 
     def start_simulated_run(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
             self,
@@ -97,15 +105,32 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         candidate_commit = candidate.get("candidate_commit_hash") or base_commit
         CanonicalConfigService.validate_commit_hash(candidate_commit)
 
-        gate_a = self._policy.evaluate_gate_a(
+        active_policy = self._get_policy()
+        gate_a = active_policy.evaluate_gate_a(
             candidate=candidate,
             experiment=experiment,
             base_commit=candidate_commit,
             run_bindings=experiment.get("run_bindings", []),
         )
+        gate_a_overridden = False
+        bypassed_gate_a_checks: list[str] = []
+        override_reason = (req.override_reason or "").strip()
         if gate_a.decision.value != "PASS":
-            reasons = "; ".join(c.message for c in gate_a.checks if c.status.value != "PASSED")
-            raise ValueError(f"Candidate cannot be promoted to simulation (Gate A failed): {reasons}")
+            failed_checks = [c for c in gate_a.checks if c.status.value != "PASSED"]
+            hard_failures = [
+                c for c in failed_checks if c.name != "prior_backtest_exists"
+            ]
+            if hard_failures or not req.bypass_gate_a:
+                reasons = "; ".join(c.message for c in failed_checks)
+                raise ValueError(
+                    f"Candidate cannot be promoted to simulation (Gate A failed): {reasons}"
+                )
+            if not override_reason:
+                raise ValueError(
+                    "An override_reason is required when bypassing Gate A."
+                )
+            gate_a_overridden = True
+            bypassed_gate_a_checks = [c.name for c in failed_checks]
 
         base_config: dict[str, Any] = {}
         if self._vcs_service and base_commit:
@@ -118,11 +143,28 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         mkt_spec = req.market_data or SimulatedRunMarketDataSpec(ticker_symbol=default_ticker)
         exec_spec = req.execution or SimulatedRunExecutionSpec()
 
-        if mkt_spec.duration_hours <= 0:
-            raise ValueError("Simulation duration_hours must be positive.")
+        if mkt_spec.duration_minutes is not None:
+            if mkt_spec.duration_minutes <= 0:
+                raise ValueError("Simulation duration_minutes must be positive.")
+            effective_minutes = int(mkt_spec.duration_minutes)
+        elif mkt_spec.duration_hours is not None:
+            if mkt_spec.duration_hours <= 0:
+                raise ValueError("Simulation duration_hours must be positive.")
+            effective_minutes = int(mkt_spec.duration_hours) * 60
+        else:
+            effective_minutes = max(
+                1, int(active_policy.default_simulation_duration_minutes)
+            )
+
+        mkt_spec = mkt_spec.model_copy(
+            update={
+                "duration_minutes": effective_minutes,
+                "duration_hours": max(1, (effective_minutes + 59) // 60),
+            }
+        )
 
         now = datetime.now(timezone.utc)
-        planned_end = now + timedelta(hours=mkt_spec.duration_hours)
+        planned_end = now + timedelta(minutes=effective_minutes)
         mkt_spec_dict = mkt_spec.model_dump(mode="json")
         mkt_spec_dict["started_at"] = now.isoformat()
         mkt_spec_dict["planned_end_at"] = planned_end.isoformat()
@@ -210,6 +252,9 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     "experiment_id": req.experiment_id,
                     "candidate_id": req.candidate_id,
                     "baseline_run_id": baseline_run_id,
+                    "gate_a_overridden": gate_a_overridden,
+                    "override_reason": override_reason if gate_a_overridden else None,
+                    "bypassed_checks": bypassed_gate_a_checks,
                 },
             )
 
@@ -463,8 +508,13 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
 
             fee_rate = 0.001 if exec_spec.fee_rate is None else float(exec_spec.fee_rate)
 
-            effective_duration = max(0.1, float(mkt_spec.duration_hours))
-            target_trades = max(6, int(effective_duration * 2))
+            effective_minutes = (
+                float(mkt_spec.duration_minutes)
+                if mkt_spec.duration_minutes is not None
+                else float(mkt_spec.duration_hours or 24) * 60.0
+            )
+            effective_duration_hours = max(0.1, effective_minutes / 60.0)
+            target_trades = max(6, int(effective_duration_hours * 2))
 
             cand_equity_curve: list[float] = [float(exec_spec.initial_balance)]
             base_equity_curve: list[float] = [float(exec_spec.initial_balance)]
@@ -475,7 +525,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
 
             base_mkt_price = 50000.0
             step_idx = 0
-            planned_end = datetime.now(timezone.utc) + timedelta(hours=effective_duration)
+            planned_end = datetime.now(timezone.utc) + timedelta(minutes=effective_minutes)
             regime_detector = MarketRegimeDetector()
             tick_candles: list[Candle] = []
             prev_tick_price: Optional[float] = None
