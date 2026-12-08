@@ -492,6 +492,22 @@ class TestSimulationRegimeEnforcement:  # pylint: disable=protected-access
         )
         assert SimulationOrchestrator._resolve_simulated_strategy_weight(strategy, None) == 0.0
 
+        invalid_only = {
+            "name": "MalformedAllowed",
+            "weight": 1.0,
+            "allowed_regimes": ["INVALID_REGIME"],
+        }
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(
+                invalid_only, MarketRegime.TRENDING_UP
+            )
+            == 0.0
+        )
+        assert (
+            SimulationOrchestrator._resolve_simulated_strategy_weight(invalid_only, None)
+            == 0.0
+        )
+
     def test_execute_simulated_step_applies_regime_weights_and_allowed_regimes(self) -> None:
         weighted_cfg = {
             "consensus": {"buy": 1.0, "sell": 1.0},

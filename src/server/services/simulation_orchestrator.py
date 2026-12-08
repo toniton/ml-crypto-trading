@@ -728,8 +728,10 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                 for item in raw_allowed
                 if (coerced := cls._coerce_regime(item)) is not None
             }
-            if allowed_set and (
-                resolved_regime is None or resolved_regime not in allowed_set
+            if (
+                not allowed_set
+                or resolved_regime is None
+                or resolved_regime not in allowed_set
             ):
                 return 0.0
 
