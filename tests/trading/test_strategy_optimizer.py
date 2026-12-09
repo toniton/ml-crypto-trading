@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from api.interfaces.evidence_proposal import EvidenceStatus, ProposalRecommendation
 from api.interfaces.trade import Trade
+from src.configuration.strategy_config import StrategyConfig, StrategyType
 from src.core.weekday import Weekday
 from src.proposals.optimizer_proposal_builder import OptimizerProposalBuilder
 from src.trading.analytics.strategy_optimizer import (
@@ -1121,3 +1122,151 @@ class TestBuildRegimeChanges:
             regime_settings=regime_settings,
         )
         assert weighted is None
+
+    def test_normalizes_existing_lowercase_regime_weights_before_merging(self):
+        base_ts = 1781085600.0
+        trades = _make_regime_trades(
+            "StratA",
+            MarketRegime.TRENDING_DOWN.value,
+            wins=0,
+            losses=5,
+            start_ts=base_ts,
+        )
+        strategies = [
+            {
+                "name": "StratA",
+                "weight": 1.0,
+                "regime_weights": {"trending_down": 1.0, "extreme": 0.25},
+            }
+        ]
+
+        changes = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=strategies,
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        assert len(changes) == 1
+        new_weights = changes[0].new_value
+        assert new_weights == {
+            MarketRegime.TRENDING_DOWN.value: 0.0,
+            MarketRegime.EXTREME.value: 0.25,
+        }
+        validated = StrategyConfig(
+            name="StratA",
+            type=StrategyType.STATIC,
+            class_name="StratA",
+            weight=1.0,
+            regime_weights=new_weights,
+        )
+        assert validated.regime_weights == {
+            MarketRegime.TRENDING_DOWN: 0.0,
+            MarketRegime.EXTREME: 0.25,
+        }
+
+        unchanged = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=[
+                {
+                    "name": "StratA",
+                    "weight": 1.0,
+                    "regime_weights": {"trending_down": 0.0, "extreme": 0.25},
+                }
+            ],
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        assert not unchanged
+
+    def test_normalizes_case_insensitive_allowed_regimes_before_pruning(self):
+        base_ts = 1781085600.0
+        trades = _make_regime_trades(
+            "StratA",
+            MarketRegime.TRENDING_DOWN.value,
+            wins=0,
+            losses=5,
+            start_ts=base_ts,
+        )
+        strategies = [
+            {
+                "name": "StratA",
+                "weight": 1.0,
+                "allowed_regimes": ["trending_up", "trending_down"],
+            }
+        ]
+
+        changes = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=strategies,
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        allowed_change = next(
+            c
+            for c in changes
+            if c.path == "assets.BTC_USD.strategies.StratA.allowed_regimes"
+        )
+        assert allowed_change.new_value == [MarketRegime.TRENDING_UP.value]
+
+        no_allowed_change = StrategyOptimizer._build_regime_changes(  # pylint: disable=protected-access
+            ticker_symbol="BTC_USD",
+            strategies_config=[
+                {
+                    "name": "StratA",
+                    "weight": 1.0,
+                    "allowed_regimes": ["trending_up", "TRENDING_UP"],
+                }
+            ],
+            trades=trades,
+            min_trades_per_regime=5,
+        )
+        assert not any(
+            c.path == "assets.BTC_USD.strategies.StratA.allowed_regimes"
+            for c in no_allowed_change
+        )
+
+    def test_oos_evaluation_uses_exit_regime_fallback_when_entry_regime_missing(self):
+        base_ts = datetime(2026, 6, 10, 10, 0, 0, tzinfo=timezone.utc).timestamp()
+        in_sample = [
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("120") if idx < 5 else Decimal("80"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + idx * 60,
+                entry_regime=MarketRegime.TRENDING_UP.value if idx < 5 else None,
+                exit_regime=None if idx < 5 else MarketRegime.TRENDING_DOWN.value,
+            )
+            for idx in range(10)
+        ]
+        oos_trades = [
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("120"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + 1000,
+                entry_regime=MarketRegime.TRENDING_UP.value,
+            ),
+            _make_trade(
+                entry_price=Decimal("100"),
+                exit_price=Decimal("80"),
+                winning_strategy="StratA",
+                entry_strategy_attributions={"StratA": 1.0},
+                entry_timestamp=base_ts + 1060,
+                entry_regime=None,
+                exit_regime=MarketRegime.TRENDING_DOWN.value,
+            ),
+        ]
+
+        cfg = {"strategies": [{"name": "StratA", "weight": 1.0, "allowed_regimes": None}]}
+        _, _, baseline_eval = StrategyOptimizer.evaluate_candidate_diagnostics(
+            current_asset_config=cfg,
+            trades=in_sample + oos_trades,
+            timezone_str="UTC",
+            train_ratio=0.84,
+        )
+        assert baseline_eval is not None
+        assert baseline_eval.baseline_metrics.trades_count == 2
+        assert baseline_eval.proposed_metrics.trades_count == 1
+        assert baseline_eval.proposed_metrics.net_pnl > baseline_eval.baseline_metrics.net_pnl

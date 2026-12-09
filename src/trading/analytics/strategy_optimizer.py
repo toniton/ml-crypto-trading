@@ -606,7 +606,13 @@ class StrategyOptimizer:
 
             base_weight = float(strat.get("weight", 1.0))
             regime_metrics = by_strategy_regime[sname]
-            proposed_weights: dict[str, float] = dict(strat.get("regime_weights") or {})
+            old_weights = strat.get("regime_weights")
+            normalized_existing_weights: dict[str, float] = {
+                normalized: float(value)
+                for key, value in (old_weights or {}).items()
+                if (normalized := cls._normalize_regime_name(key)) is not None
+            }
+            proposed_weights: dict[str, float] = dict(normalized_existing_weights)
             losing_regimes: list[str] = []
             rationales: list[str] = []
 
@@ -630,21 +636,21 @@ class StrategyOptimizer:
                         f"{regime_name}: {metrics.net_pnl:.2f} PnL (n={metrics.total_trades}) -> dampen"
                     )
 
-            old_weights = strat.get("regime_weights")
             new_weights = (
                 proposed_weights
-                if proposed_weights and proposed_weights != old_weights
+                if proposed_weights and proposed_weights != normalized_existing_weights
                 else None
             )
             new_allowed: Optional[list[str]] = None
             allowed_reason = ""
             existing_allowed = strat.get("allowed_regimes") or []
             if losing_regimes and existing_allowed:
-                normalized_existing = [
-                    r.value if isinstance(r, MarketRegime) else str(r)
+                normalized_existing = {
+                    normalized
                     for r in existing_allowed
-                ]
-                allowed = sorted(set(normalized_existing) - set(losing_regimes))
+                    if (normalized := cls._normalize_regime_name(r)) is not None
+                }
+                allowed = sorted(normalized_existing - set(losing_regimes))
                 if allowed and allowed != sorted(normalized_existing):
                     new_allowed = allowed
                     allowed_reason = (
@@ -1135,7 +1141,10 @@ class StrategyOptimizer:
             winning = trade.winning_strategy or "UNATTRIBUTED"
             attributions = {winning: 1.0}
 
-        trade_regime = cls._normalize_regime_name(trade.entry_regime)
+        trade_regime = (
+            cls._normalize_regime_name(trade.entry_regime)
+            or cls._normalize_regime_name(trade.exit_regime)
+        )
         strat_mult = 0.0
         any_active = False
         for strat, share in attributions.items():
