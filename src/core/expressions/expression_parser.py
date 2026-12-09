@@ -395,6 +395,22 @@ class ExpressionParser:
             return None
         return self._evaluate(self._tree.body, context)
 
+    def evaluate_with_reason(self, context: ExpressionContext) -> tuple[bool, Optional[str]]:
+        """Evaluate expression as boolean and identify the first failing clause when False."""
+        if self._tree is None:
+            return False, "Empty expression"
+
+        body = self._tree.body
+        if isinstance(body, ast.BoolOp) and isinstance(body.op, ast.And):
+            for clause in body.values:
+                if not bool(self._evaluate(clause, context)):
+                    return False, f"Condition failed: {ast.unparse(clause)}"
+            return True, None
+
+        if bool(self._evaluate(body, context)):
+            return True, None
+        return False, f"Condition failed: {ast.unparse(body)}"
+
     def _evaluate(self, node: ast.AST, context: ExpressionContext) -> Any:  # pylint: disable=too-many-return-statements
         if isinstance(node, ast.Constant):
             return node.value

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time, timezone
 from decimal import Decimal
 import math
@@ -12,9 +12,12 @@ from api.interfaces.trade import Trade
 from api.interfaces.walk_forward import WalkForwardRunSpec, WalkForwardSummary
 from src.core.weekday import Weekday
 from src.trading.analytics.trade_attribution_service import TradeAttributionService
+from src.trading.regimes.market_regime import MarketRegime
 from src.trading.strategies.models.strategy_schedule import TradingWindow
 from src.vcs.domain.diff import ConfigChange, ConfigurationProposal
 from src.walk_forward.runner.walk_forward_runner import WalkForwardRunner
+
+MIN_TRADES_PER_REGIME = 5
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,27 @@ class StrategyRedundancyRecommendation:
     co_sponsored_trades: int
     recommendation: str
     aligned_decisions: int = 0
+
+
+@dataclass(frozen=True)
+class RegimeSimulationSettings:
+    """Per-strategy regime overrides and allow-lists used during OOS simulation."""
+
+    regime_weights: dict[str, dict[str, float]] = field(default_factory=dict)
+    allowed_regimes: dict[str, set[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _RegimeStrategyAdjustment:
+    """Computed regime weights and allow-list changes for one strategy."""
+
+    strategy_name: str
+    old_regime_weights: Optional[dict[str, float]]
+    new_regime_weights: Optional[dict[str, float]]
+    weight_reason: str
+    old_allowed_regimes: Optional[list[Any]]
+    new_allowed_regimes: Optional[list[str]]
+    allowed_reason: str
 
 
 class StrategyOptimizer:
@@ -520,6 +544,195 @@ class StrategyOptimizer:
         ]
 
     @staticmethod
+    def _normalize_regime_name(regime: MarketRegime | str | None) -> Optional[str]:
+        if regime is None:
+            return None
+        raw = regime.value if isinstance(regime, MarketRegime) else str(regime)
+        normalized = raw.strip().upper()
+        return normalized or None
+
+    @classmethod
+    def _extract_regime_settings(
+            cls,
+            strategies_config: list[dict[str, Any]],
+    ) -> RegimeSimulationSettings:
+        regime_weights: dict[str, dict[str, float]] = {}
+        allowed_regimes: dict[str, set[str]] = {}
+        for strat in strategies_config:
+            sname = strat.get("name")
+            if not sname:
+                continue
+            raw_weights = strat.get("regime_weights") or {}
+            if isinstance(raw_weights, dict) and raw_weights:
+                normalized_weights = {
+                    norm: float(val)
+                    for key, val in raw_weights.items()
+                    if (norm := cls._normalize_regime_name(key)) is not None
+                }
+                if normalized_weights:
+                    regime_weights[sname] = normalized_weights
+            raw_allowed = strat.get("allowed_regimes") or []
+            if isinstance(raw_allowed, list) and raw_allowed:
+                normalized_allowed = {
+                    norm
+                    for r in raw_allowed
+                    if (norm := cls._normalize_regime_name(r)) is not None
+                }
+                if normalized_allowed:
+                    allowed_regimes[sname] = normalized_allowed
+        return RegimeSimulationSettings(
+            regime_weights=regime_weights,
+            allowed_regimes=allowed_regimes,
+        )
+
+    @classmethod
+    def _derive_regime_adjustments(  # pylint: disable=too-many-locals
+            cls,
+            strategies_config: list[dict[str, Any]],
+            trades: list[Trade],
+            min_trades_per_regime: int = MIN_TRADES_PER_REGIME,
+    ) -> list[_RegimeStrategyAdjustment]:
+        if not trades or not strategies_config:
+            return []
+
+        valid_regimes = {r.value for r in MarketRegime if r is not MarketRegime.UNKNOWN}
+        by_strategy_regime = TradeAttributionService.attribute_strategy_by_regime(trades)
+        adjustments: list[_RegimeStrategyAdjustment] = []
+
+        for strat in strategies_config:
+            sname = strat.get("name")
+            if not sname or sname not in by_strategy_regime:
+                continue
+
+            base_weight = float(strat.get("weight", 1.0))
+            regime_metrics = by_strategy_regime[sname]
+            old_weights = strat.get("regime_weights")
+            normalized_existing_weights: dict[str, float] = {
+                normalized: float(value)
+                for key, value in (old_weights or {}).items()
+                if (normalized := cls._normalize_regime_name(key)) is not None
+            }
+            proposed_weights: dict[str, float] = dict(normalized_existing_weights)
+            losing_regimes: list[str] = []
+            rationales: list[str] = []
+
+            for regime_name, metrics in sorted(regime_metrics.items()):
+                if regime_name not in valid_regimes or metrics.total_trades < min_trades_per_regime:
+                    continue
+                if metrics.net_pnl > Decimal(0) and metrics.win_rate_pct >= 50.0:
+                    proposed_weights[regime_name] = min(10.0, round(base_weight * 1.25, 2))
+                    rationales.append(
+                        f"{regime_name}: +{metrics.net_pnl:.2f} PnL, {metrics.win_rate_pct:.0f}% WR (n={metrics.total_trades})"
+                    )
+                elif metrics.net_pnl < Decimal(0) and metrics.win_rate_pct < 40.0:
+                    losing_regimes.append(regime_name)
+                    proposed_weights[regime_name] = 0.0
+                    rationales.append(
+                        f"{regime_name}: {metrics.net_pnl:.2f} PnL, {metrics.win_rate_pct:.0f}% WR (n={metrics.total_trades}) -> disable"
+                    )
+                elif metrics.net_pnl < Decimal(0):
+                    proposed_weights[regime_name] = max(0.1, round(base_weight * 0.5, 2))
+                    rationales.append(
+                        f"{regime_name}: {metrics.net_pnl:.2f} PnL (n={metrics.total_trades}) -> dampen"
+                    )
+
+            new_weights = (
+                proposed_weights
+                if proposed_weights and proposed_weights != normalized_existing_weights
+                else None
+            )
+            new_allowed: Optional[list[str]] = None
+            allowed_reason = ""
+            existing_allowed = strat.get("allowed_regimes") or []
+            if losing_regimes and existing_allowed:
+                normalized_existing = {
+                    normalized
+                    for r in existing_allowed
+                    if (normalized := cls._normalize_regime_name(r)) is not None
+                }
+                allowed = sorted(normalized_existing - set(losing_regimes))
+                if allowed and allowed != sorted(normalized_existing):
+                    new_allowed = allowed
+                    allowed_reason = (
+                        f"Exclude losing regimes ({', '.join(sorted(losing_regimes))}) "
+                        f"for {sname} while preserving non-losing regimes."
+                    )
+
+            if new_weights is not None or new_allowed is not None:
+                adjustments.append(
+                    _RegimeStrategyAdjustment(
+                        strategy_name=sname,
+                        old_regime_weights=old_weights,
+                        new_regime_weights=new_weights,
+                        weight_reason="Regime attribution calibration: " + "; ".join(rationales),
+                        old_allowed_regimes=strat.get("allowed_regimes"),
+                        new_allowed_regimes=new_allowed,
+                        allowed_reason=allowed_reason,
+                    )
+                )
+
+        return adjustments
+
+    @classmethod
+    def _apply_regime_adjustments(
+            cls,
+            baseline: RegimeSimulationSettings,
+            adjustments: list[_RegimeStrategyAdjustment],
+    ) -> RegimeSimulationSettings:
+        regime_weights = {k: dict(v) for k, v in baseline.regime_weights.items()}
+        allowed_regimes = {k: set(v) for k, v in baseline.allowed_regimes.items()}
+        for adj in adjustments:
+            if adj.new_regime_weights is not None:
+                regime_weights[adj.strategy_name] = {
+                    norm: float(val)
+                    for key, val in adj.new_regime_weights.items()
+                    if (norm := cls._normalize_regime_name(key)) is not None
+                }
+            if adj.new_allowed_regimes is not None:
+                allowed_regimes[adj.strategy_name] = {
+                    norm
+                    for r in adj.new_allowed_regimes
+                    if (norm := cls._normalize_regime_name(r)) is not None
+                }
+        return RegimeSimulationSettings(
+            regime_weights=regime_weights,
+            allowed_regimes=allowed_regimes,
+        )
+
+    @classmethod
+    def _build_regime_changes(
+            cls,
+            ticker_symbol: str,
+            strategies_config: list[dict[str, Any]],
+            trades: list[Trade],
+            min_trades_per_regime: int = MIN_TRADES_PER_REGIME,
+    ) -> list[ConfigChange]:
+        adjustments = cls._derive_regime_adjustments(
+            strategies_config, trades, min_trades_per_regime=min_trades_per_regime
+        )
+        changes: list[ConfigChange] = []
+        for adj in adjustments:
+            if adj.new_regime_weights is not None:
+                changes.append(
+                    ConfigChange(
+                        path=f"assets.{ticker_symbol}.strategies.{adj.strategy_name}.regime_weights",
+                        old_value=adj.old_regime_weights,
+                        new_value=adj.new_regime_weights,
+                        reason=adj.weight_reason,
+                    )
+                )
+            if adj.new_allowed_regimes is not None:
+                changes.append(
+                    ConfigChange(
+                        path=f"assets.{ticker_symbol}.strategies.{adj.strategy_name}.allowed_regimes",
+                        old_value=adj.old_allowed_regimes,
+                        new_value=adj.new_allowed_regimes,
+                        reason=adj.allowed_reason,
+                    )
+                )
+        return changes
+
+    @staticmethod
     def _build_proposal_narrative(
             ticker_symbol: str,
             calibrations: list[StrategyCalibrationRecommendation],
@@ -639,6 +852,11 @@ class StrategyOptimizer:
         candidate_windows = cls._extract_candidate_strategy_windows(
             strategies_config, suggested_windows, in_sample, timezone_str, allow_asset_fallback
         )
+        baseline_regime_settings = cls._extract_regime_settings(strategies_config)
+        regime_adjustments = cls._derive_regime_adjustments(strategies_config, in_sample)
+        proposed_regime_settings = cls._apply_regime_adjustments(
+            baseline_regime_settings, regime_adjustments
+        )
         baseline_eval = cls.evaluate_split_sample_baseline(
             trades,
             current_weights,
@@ -646,6 +864,8 @@ class StrategyOptimizer:
             train_ratio=train_ratio,
             strategy_windows=candidate_windows or None,
             timezone_str=timezone_str,
+            baseline_regime_settings=baseline_regime_settings,
+            proposed_regime_settings=proposed_regime_settings,
         )
         return calibrations, suggested_windows, baseline_eval
 
@@ -674,6 +894,13 @@ class StrategyOptimizer:
             train_ratio=train_ratio,
         )
         changes = cls._build_weight_changes(ticker_symbol, calibrations)
+        changes.extend(
+            cls._build_regime_changes(
+                ticker_symbol,
+                strategies_config,
+                in_sample,
+            )
+        )
         changes.extend(
             cls._build_schedule_changes(
                 ticker_symbol,
@@ -710,13 +937,20 @@ class StrategyOptimizer:
             in_sample_count: int,
             strategy_windows: Optional[dict[str, list[TradingWindow]]] = None,
             timezone_str: str = "UTC",
+            baseline_regime_settings: Optional[RegimeSimulationSettings] = None,
+            proposed_regime_settings: Optional[RegimeSimulationSettings] = None,
     ) -> BaselineComparisonResult:
-        base_metrics = cls._simulate_weighted_performance(out_of_sample, current_weights)
+        base_metrics = cls._simulate_weighted_performance(
+            out_of_sample,
+            current_weights,
+            regime_settings=baseline_regime_settings,
+        )
         prop_metrics = cls._simulate_weighted_performance(
             out_of_sample,
             proposed_weights,
             strategy_windows=strategy_windows,
             timezone_str=timezone_str,
+            regime_settings=proposed_regime_settings,
         )
         pnl_delta = prop_metrics.net_pnl - base_metrics.net_pnl
         drawdown_delta = prop_metrics.max_drawdown - base_metrics.max_drawdown
@@ -767,6 +1001,8 @@ class StrategyOptimizer:
             train_ratio: float = 0.7,
             strategy_windows: Optional[dict[str, list[TradingWindow]]] = None,
             timezone_str: str = "UTC",
+            baseline_regime_settings: Optional[RegimeSimulationSettings] = None,
+            proposed_regime_settings: Optional[RegimeSimulationSettings] = None,
     ) -> Optional[BaselineComparisonResult]:
         if not trades or not current_weights or len(trades) < 4:
             return None
@@ -785,15 +1021,18 @@ class StrategyOptimizer:
             len(in_sample),
             strategy_windows=strategy_windows,
             timezone_str=timezone_str,
+            baseline_regime_settings=baseline_regime_settings,
+            proposed_regime_settings=proposed_regime_settings,
         )
 
     @classmethod
-    def _simulate_weighted_performance(  # pylint: disable=too-many-locals
+    def _simulate_weighted_performance(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
             cls,
             trades: list[Trade],
             weights: dict[str, float],
             strategy_windows: Optional[dict[str, list[TradingWindow]]] = None,
             timezone_str: str = "UTC",
+            regime_settings: Optional[RegimeSimulationSettings] = None,
     ) -> BaselineComparisonMetrics:
         if not trades:
             return BaselineComparisonMetrics(
@@ -821,7 +1060,12 @@ class StrategyOptimizer:
 
         for trade in trades:
             trade_net = cls._calculate_trade_weighted_net(
-                trade, weights, avg_w, strategy_windows=strategy_windows, timezone_str=timezone_str
+                trade,
+                weights,
+                avg_w,
+                strategy_windows=strategy_windows,
+                timezone_str=timezone_str,
+                regime_settings=regime_settings,
             )
             if trade_net is None:
                 continue
@@ -883,19 +1127,24 @@ class StrategyOptimizer:
         return False
 
     @classmethod
-    def _calculate_trade_weighted_net(
+    def _calculate_trade_weighted_net(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             cls,
             trade: Trade,
             weights: dict[str, float],
             avg_w: float,
             strategy_windows: Optional[dict[str, list[TradingWindow]]] = None,
             timezone_str: str = "UTC",
+            regime_settings: Optional[RegimeSimulationSettings] = None,
     ) -> Optional[Decimal]:
         attributions = trade.entry_strategy_attributions
         if not attributions:
             winning = trade.winning_strategy or "UNATTRIBUTED"
             attributions = {winning: 1.0}
 
+        trade_regime = (
+            cls._normalize_regime_name(trade.entry_regime)
+            or cls._normalize_regime_name(trade.exit_regime)
+        )
         strat_mult = 0.0
         any_active = False
         for strat, share in attributions.items():
@@ -904,8 +1153,29 @@ class StrategyOptimizer:
                     trade.entry_timestamp, strategy_windows[strat], timezone_str
                 ):
                     continue
+            base_weight = float(weights.get(strat, 1.0))
+            if base_weight <= 0.0:
+                continue
+            if regime_settings is not None:
+                allowed_set = regime_settings.allowed_regimes.get(strat)
+                if allowed_set and (trade_regime is None or trade_regime not in allowed_set):
+                    continue
+                strat_regime_weights = regime_settings.regime_weights.get(strat)
+                if (
+                    trade_regime is not None
+                    and trade_regime != MarketRegime.UNKNOWN.value
+                    and strat_regime_weights
+                    and trade_regime in strat_regime_weights
+                ):
+                    effective_weight = float(strat_regime_weights[trade_regime])
+                    if effective_weight <= 0.0:
+                        continue
+                else:
+                    effective_weight = base_weight
+            else:
+                effective_weight = base_weight
             any_active = True
-            strat_mult += float(weights.get(strat, 1.0)) * float(share)
+            strat_mult += effective_weight * float(share)
 
         if not any_active:
             return None

@@ -150,6 +150,13 @@ class OptimizerProposalBuilder:
             if sufficient
             else "Insufficient trade observations or calendar span for reliable attribution calibration."
         )
+        regimes_covered = sorted({
+            regime
+            for trade in trades
+            for regime in (trade.entry_regime, trade.exit_regime)
+            if regime and regime != "UNKNOWN"
+        })
+
         return ep.SampleSizeSummary(
             baseline_trades=len(trades),
             candidate_trades=oos_count,
@@ -161,7 +168,7 @@ class OptimizerProposalBuilder:
             ),
             evaluation_duration_days=duration_days,
             calendar_days_observed=len(days),
-            regimes_covered=[],
+            regimes_covered=regimes_covered,
             estimated_required_sample_size=MIN_TRADES_BASELINE_FLOOR,
             statistical_unit="trades",
             is_heuristic=True,

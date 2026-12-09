@@ -184,9 +184,12 @@ class ConsensusManager(ApplicationLoggingMixin):
             )
             weights[strategy.name] = effective_weight
             if effective_weight > 0:
-                votes[strategy.name] = bool(
-                    strategy.get_quorum(trade_action, ticker_symbol, trading_context, market_data, candles)
+                vote, rejection = strategy.evaluate_with_reason(
+                    trade_action, ticker_symbol, trading_context, market_data, candles
                 )
+                votes[strategy.name] = bool(vote)
+                if not votes[strategy.name] and rejection:
+                    strategy_rejections[strategy.name] = rejection
             else:
                 votes[strategy.name] = False
                 rejection = self._describe_zero_weight(strategy, timestamp, active_regime)
@@ -215,6 +218,15 @@ class ConsensusManager(ApplicationLoggingMixin):
             strategy.schedule, timestamp
         ):
             return "OUTSIDE_SCHEDULE"
+        resolved = StrategyWeightResolver._coerce_regime(active_regime)
+        if (
+            resolved is not None
+            and resolved is not MarketRegime.UNKNOWN
+            and strategy.regime_weights is not None
+            and resolved in strategy.regime_weights
+            and strategy.regime_weights[resolved] <= 0.0
+        ):
+            return f"REGIME_WEIGHT_ZERO (regime={resolved.value})"
         return None
 
     def _publish_evaluated_event(
