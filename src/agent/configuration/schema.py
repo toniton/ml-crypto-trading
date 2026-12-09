@@ -36,7 +36,7 @@ MUTABILITY_KEY = "mutable"
 def get_trading_config_json_schema() -> dict[str, Any]:
     global _TRADING_CONFIG_SCHEMA_CACHE
     if _TRADING_CONFIG_SCHEMA_CACHE is None:
-        _TRADING_CONFIG_SCHEMA_CACHE = TRADING_CONFIG_ADAPTER.json_schema()
+        _TRADING_CONFIG_SCHEMA_CACHE = TRADING_CONFIG_ADAPTER.json_schema(by_alias=False)
     return copy.deepcopy(_TRADING_CONFIG_SCHEMA_CACHE)
 
 
@@ -252,16 +252,81 @@ class ConfigurationSchema:
         return ConfigurationSchema._descend_path(raw_config, path.split("."))
 
     @staticmethod
-    def set_value(raw_config: dict, path: str, value: Any, *, allow_create: bool = False) -> bool:
+    def set_value(
+            raw_config: dict,
+            path: str,
+            value: Any,
+            *,
+            allow_create: bool = False,
+            create_missing: bool = False,
+    ) -> bool:
+        create = allow_create or create_missing
         path_parts = path.split(".")
-        target = ConfigurationSchema._descend_path(raw_config, path_parts[:-1])
+        current_value: Any = raw_config
+        for part in path_parts[:-1]:
+            if isinstance(current_value, list):
+                current_value = ConfigurationSchema._find_list_entry(current_value, part)
+                if current_value is None:
+                    return False
+                continue
+            if not isinstance(current_value, dict):
+                return False
+            if part not in current_value or current_value[part] is None:
+                if not create:
+                    return False
+                current_value[part] = {}
+            current_value = current_value[part]
+
         last_part = path_parts[-1]
-        if not isinstance(target, dict):
+        if not isinstance(current_value, dict):
             return False
-        if not allow_create and last_part not in target:
+        if not create and last_part not in current_value:
             return False
-        target[last_part] = value
+        current_value[last_part] = value
         return True
+
+    @staticmethod
+    def parse_strategy_path(path: str) -> tuple[Optional[str], Optional[str]]:
+        """Parse 'assets.<SYM>.strategies' or 'assets.<SYM>.strategies.<NAME>'."""
+        parts = path.split(".")
+        if len(parts) == 3 and parts[0] == "assets" and parts[2] == "strategies":
+            return parts[1], None
+        if len(parts) == 4 and parts[0] == "assets" and parts[2] == "strategies":
+            return parts[1], parts[3]
+        return None, None
+
+    @staticmethod
+    def add_strategy(
+            raw_config: dict, asset_symbol: str, strategy_payload: dict[str, Any]
+    ) -> tuple[bool, str]:
+        asset_entry = ConfigurationSchema.find_asset_entry(raw_config, asset_symbol)
+        if asset_entry is None:
+            return False, f"Unknown asset '{asset_symbol}'."
+        strategy_name = strategy_payload.get("name") or strategy_payload.get("class_name")
+        if not strategy_name:
+            return False, "Strategy payload must include 'name' or 'class_name'."
+        strategies = asset_entry.get("strategies")
+        if strategies is None:
+            strategies = []
+            asset_entry["strategies"] = strategies
+        if ConfigurationSchema.find_asset_strategy_entry(asset_entry, str(strategy_name)) is not None:
+            return False, f"Strategy '{strategy_name}' already exists on asset '{asset_symbol}'."
+        strategies.append(copy.deepcopy(strategy_payload))
+        return True, ""
+
+    @staticmethod
+    def remove_strategy(raw_config: dict, asset_symbol: str, strategy_name: str) -> tuple[bool, str]:
+        asset_entry = ConfigurationSchema.find_asset_entry(raw_config, asset_symbol)
+        if asset_entry is None:
+            return False, f"Unknown asset '{asset_symbol}'."
+        strategies = asset_entry.get("strategies")
+        if not isinstance(strategies, list):
+            return False, f"Asset '{asset_symbol}' has no strategies configured."
+        for idx, entry in enumerate(strategies):
+            if isinstance(entry, dict) and entry.get("name") == strategy_name:
+                strategies.pop(idx)
+                return True, ""
+        return False, f"Strategy '{strategy_name}' not found on asset '{asset_symbol}'."
 
     def _build_config_field(
             self,
@@ -281,13 +346,35 @@ class ConfigurationSchema:
             inherited_note=inherited_note,
         )
 
-    def _build_top_level_fields(self, raw_config: dict, schema_properties: dict, schema_defs: dict) -> list[ConfigField]:
+    def _expand_object_fields(
+            self,
+            raw_config: dict,
+            base_path: str,
+            properties: dict[str, Any],
+            schema_defs: dict[str, Any],
+    ) -> list[ConfigField]:
         fields: list[ConfigField] = []
-        for field_name, field_schema in schema_properties.items():
-            if field_name == "assets":
-                continue
-            fields.append(self._build_config_field(raw_config, field_name, field_schema, schema_defs))
+        for field_name, field_schema in properties.items():
+            path = f"{base_path}.{field_name}" if base_path else field_name
+            effective_schema = _effective_schema(field_schema, schema_defs)
+            if "properties" in effective_schema:
+                fields.extend(
+                    self._expand_object_fields(
+                        raw_config,
+                        path,
+                        effective_schema["properties"],
+                        schema_defs,
+                    )
+                )
+            else:
+                fields.append(self._build_config_field(raw_config, path, field_schema, schema_defs))
         return fields
+
+    def _build_top_level_fields(self, raw_config: dict, schema_properties: dict, schema_defs: dict) -> list[ConfigField]:
+        top_level_props = {
+            name: schema for name, schema in schema_properties.items() if name != "assets"
+        }
+        return self._expand_object_fields(raw_config, "", top_level_props, schema_defs)
 
     def _build_list_item_fields(
             self,
@@ -311,14 +398,22 @@ class ConfigurationSchema:
                 continue
             for item_field_name, item_field_schema in item_properties.items():
                 path = f"assets.{asset_symbol}.{field_name}.{entry_key}.{item_field_name}"
-                inherited_note = self._inherited_strategy_note(
-                    field_name, list_entry, item_field_name, self.get_value(raw_config, path)
-                )
-                fields.append(
-                    self._build_config_field(
-                        raw_config, path, item_field_schema, schema_defs, inherited_note=inherited_note
+                effective_schema = _effective_schema(item_field_schema, schema_defs)
+                if "properties" in effective_schema:
+                    fields.extend(
+                        self._expand_object_fields(
+                            raw_config, path, effective_schema["properties"], schema_defs
+                        )
                     )
-                )
+                else:
+                    inherited_note = self._inherited_strategy_note(
+                        field_name, list_entry, item_field_name, self.get_value(raw_config, path)
+                    )
+                    fields.append(
+                        self._build_config_field(
+                            raw_config, path, item_field_schema, schema_defs, inherited_note=inherited_note
+                        )
+                    )
         return fields
 
     def _build_nested_object_fields(
@@ -329,11 +424,9 @@ class ConfigurationSchema:
             nested_properties: dict,
             schema_defs: dict,
     ) -> list[ConfigField]:
-        fields: list[ConfigField] = []
-        for nested_field_name, nested_field_schema in nested_properties.items():
-            path = f"assets.{asset_symbol}.{field_name}.{nested_field_name}"
-            fields.append(self._build_config_field(raw_config, path, nested_field_schema, schema_defs))
-        return fields
+        return self._expand_object_fields(
+            raw_config, f"assets.{asset_symbol}.{field_name}", nested_properties, schema_defs
+        )
 
     def _build_asset_fields(self, raw_config: dict, asset_properties: dict, schema_defs: dict) -> list[ConfigField]:
         fields: list[ConfigField] = []
