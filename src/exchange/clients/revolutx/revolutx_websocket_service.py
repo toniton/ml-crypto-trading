@@ -43,6 +43,8 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
     WS_PING_INTERVAL_SEC: ClassVar[float] = 10.0
     WS_PING_TIMEOUT_SEC: ClassVar[float] = 10.0
     WS_MAX_BACKOFF_SEC: ClassVar[float] = 60.0
+    WS_FALLBACK_GRACE_SEC: ClassVar[float] = 1.5
+    RATE_LIMIT_BASE_BACKOFF_SEC: ClassVar[float] = 5.0
 
     POLL_INTERVAL_TICKER: ClassVar[float] = 2.0
     POLL_INTERVAL_ORDERS: ClassVar[float] = 5.0
@@ -76,6 +78,9 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
         self._thread: Optional[threading.Thread] = None
         self._tasks: dict[str, asyncio.Future[Any]] = {}
         self._ws_task: Optional[asyncio.Future[Any]] = None
+        self._ticker_fallback_task: Optional[asyncio.Future[Any]] = None
+        self._shutdown_event: Optional[asyncio.Event] = None
+        self._loop_ready = threading.Event()
         self._subscriptions: dict[str, SubscriptionData] = {}
         self._ticker_subscriptions: dict[str, tuple[str, str]] = {}
         self._ws_lock = threading.Lock()
@@ -131,12 +136,14 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
             return
         self._callback = callback
         self._is_running = True
+        self._loop_ready.clear()
         self._thread = threading.Thread(
             target=self._run_loop,
             daemon=True,
             name=f"REVOLUTX-STREAM-{self._provider}",
         )
         self._thread.start()
+        self._loop_ready.wait(timeout=2.0)
         self.app_logger.info("Started native Revolut X WebSocket and stream service")
 
     def disconnect(self) -> None:
@@ -146,18 +153,15 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
             active_ws = self._active_ws
             self._active_ws = None
             self._ws_connected = False
-        if active_ws is not None and self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(
-                self._close_ws_quietly(active_ws), self._loop
-            )
-        if self._ws_task is not None:
-            self._ws_task.cancel()
-            self._ws_task = None
-        for task in list(self._tasks.values()):
-            task.cancel()
-        self._tasks.clear()
-        if self._loop and self._loop.is_running():
-            self._loop.call_soon_threadsafe(self._loop.stop)
+        loop = self._loop
+        shutdown_event = self._shutdown_event
+        if loop and loop.is_running():
+            if active_ws is not None:
+                asyncio.run_coroutine_threadsafe(
+                    self._close_ws_quietly(active_ws), loop
+                )
+            if shutdown_event is not None:
+                loop.call_soon_threadsafe(shutdown_event.set)
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5)
         self.app_logger.info("Disconnected native Revolut X stream service")
@@ -165,20 +169,65 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
     def _run_loop(self) -> None:
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
+        self._shutdown_event = asyncio.Event()
         self._ws_task = asyncio.ensure_future(
             self._run_ws_loop(), loop=self._loop
         )
+        self._ticker_fallback_task = asyncio.ensure_future(
+            self._run_ticker_fallback_loop(), loop=self._loop
+        )
         for sub_id, sub_data in list(self._subscriptions.items()):
+            if sub_data.payload.get("type") == "ticker":
+                continue
             task = asyncio.ensure_future(
                 self._poll_subscription(sub_data), loop=self._loop
             )
             self._tasks[sub_id] = task
-        self._loop.run_until_complete(self._wait_for_shutdown())
-        self._loop.close()
+        self._loop_ready.set()
+        try:
+            self._loop.run_until_complete(self._wait_for_shutdown())
+        finally:
+            self._loop.run_until_complete(self._shutdown_tasks())
+            self._loop.close()
+            self._loop = None
+            self._shutdown_event = None
 
     async def _wait_for_shutdown(self) -> None:
-        while self._is_running:
-            await asyncio.sleep(1)
+        if self._is_running and self._shutdown_event is not None:
+            await self._shutdown_event.wait()
+
+    async def _shutdown_tasks(self) -> None:
+        with self._ws_lock:
+            active_ws = self._active_ws
+            self._active_ws = None
+            self._ws_connected = False
+        if active_ws is not None:
+            await self._close_ws_quietly(active_ws)
+        if self._loop is not None:
+            current_task = asyncio.current_task(loop=self._loop)
+            pending = [
+                task
+                for task in asyncio.all_tasks(self._loop)
+                if task is not current_task and not task.done()
+            ]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        self._tasks.clear()
+        self._ws_task = None
+        self._ticker_fallback_task = None
+
+    async def _sleep_interruptible(self, seconds: float) -> None:
+        if self._shutdown_event is None:
+            await asyncio.sleep(seconds)
+            return
+        if self._shutdown_event.is_set() or not self._is_running:
+            return
+        try:
+            await asyncio.wait_for(self._shutdown_event.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
 
     def _build_ws_auth_headers(self) -> Optional[dict[str, str]]:
         api_key, secret_key = self._rest_service.get_credentials_pair()
@@ -200,12 +249,12 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
                 has_tickers = bool(self._ticker_subscriptions)
                 scope_rejected = self._ws_scope_rejected
             if not has_tickers or scope_rejected:
-                await asyncio.sleep(1.0)
+                await self._sleep_interruptible(1.0)
                 continue
 
             headers = self._build_ws_auth_headers()
             if headers is None:
-                await asyncio.sleep(2.0)
+                await self._sleep_interruptible(2.0)
                 continue
 
             try:
@@ -233,14 +282,17 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
                 was_disconnected = True
                 self.app_logger.error("Revolut X WebSocket HTTP error: %s", exc)
                 self._notify_error("ws_connect", type(exc).__name__)
-                await asyncio.sleep(self._compute_ws_backoff(attempt))
+                await self._sleep_interruptible(self._compute_ws_backoff(attempt))
+            except asyncio.CancelledError:
+                self._mark_ws_disconnected()
+                raise
             except Exception as exc:  # pylint: disable=broad-except
                 self._mark_ws_disconnected()
                 attempt += 1
                 was_disconnected = True
                 self.app_logger.warning("Revolut X WebSocket connection closed: %s", exc)
                 self._notify_error("ws_connect", type(exc).__name__)
-                await asyncio.sleep(self._compute_ws_backoff(attempt))
+                await self._sleep_interruptible(self._compute_ws_backoff(attempt))
 
     def _mark_ws_disconnected(self) -> None:
         with self._ws_lock:
@@ -382,6 +434,103 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
         except Exception:  # pylint: disable=broad-except
             pass
 
+    async def _run_ticker_fallback_loop(self) -> None:
+        consecutive_errors = 0
+        ws_grace_applied = False
+        while self._is_running:
+            try:
+                with self._ws_lock:
+                    raw_symbols = [
+                        raw_sym for _, raw_sym in self._ticker_subscriptions.values()
+                    ]
+                    ws_live = self._ws_connected
+                    scope_rejected = self._ws_scope_rejected
+
+                if not raw_symbols or ws_live:
+                    if ws_live:
+                        ws_grace_applied = False
+                    await self._sleep_interruptible(self.POLL_INTERVAL_TICKER)
+                    continue
+
+                if (
+                        not ws_grace_applied
+                        and not scope_rejected
+                        and self._rest_service.has_private_credentials()
+                ):
+                    ws_grace_applied = True
+                    await self._sleep_interruptible(self.WS_FALLBACK_GRACE_SEC)
+                    with self._ws_lock:
+                        if not self._is_running or self._ws_connected:
+                            continue
+
+                payload = await asyncio.to_thread(
+                    self._fetch_batched_tickers, raw_symbols
+                )
+                if consecutive_errors > 0:
+                    consecutive_errors = 0
+                    self._notify_reconnect()
+
+                self._dispatch_batched_tickers(payload, raw_symbols)
+                await self._sleep_interruptible(self.POLL_INTERVAL_TICKER)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # pylint: disable=broad-except
+                consecutive_errors += 1
+                self.app_logger.error("Revolut X batched ticker poll error: %s", exc)
+                self._notify_error("ticker_batch", type(exc).__name__)
+                backoff = self._compute_poll_backoff(exc, consecutive_errors)
+                await self._sleep_interruptible(backoff)
+
+    def _fetch_batched_tickers(self, raw_symbols: list[str]) -> Any:
+        builder = self._rest_service.builder().market_data_batch(raw_symbols)
+        return self._rest_service.execute_raw(builder)
+
+    def _dispatch_batched_tickers(
+            self, payload: Any, raw_symbols: list[str]
+    ) -> None:
+        if not payload or not self._callback:
+            return
+        if isinstance(payload, dict):
+            items = payload.get("data", [])
+            metadata = payload.get("metadata") or {}
+        elif isinstance(payload, list):
+            items = payload
+            metadata = {}
+        else:
+            return
+
+        by_canonical: dict[str, dict[str, Any]] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            item_symbol = item.get("symbol")
+            if item_symbol:
+                canonical = RevolutXSymbol.to_canonical_symbol(str(item_symbol))
+                by_canonical[canonical] = item
+
+        for raw_symbol in raw_symbols:
+            canonical = RevolutXSymbol.to_canonical_symbol(raw_symbol)
+            matched = by_canonical.get(canonical)
+            if matched is None:
+                continue
+            wrapped = {
+                "type": "ticker",
+                "symbol": raw_symbol,
+                "timeframe": None,
+                "data": {"data": [matched], "metadata": metadata},
+            }
+            self._callback(self._provider, SubscriptionVisibility.PUBLIC, wrapped)
+
+    def _compute_poll_backoff(self, exc: Exception, consecutive_errors: int) -> float:
+        message = str(exc).lower()
+        if "429" in message or "rate limit" in message:
+            exponent = min(consecutive_errors - 1, 3)
+            return min(
+                self.MAX_ERROR_BACKOFF_SEC,
+                self.RATE_LIMIT_BASE_BACKOFF_SEC * (2**exponent),
+            )
+        return min(self.MAX_ERROR_BACKOFF_SEC, 5.0 * consecutive_errors)
+
     async def _poll_subscription(self, sub: SubscriptionData) -> None:
         payload = sub.payload
         sub_type = payload["type"]
@@ -403,14 +552,14 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
                     with self._ws_lock:
                         ws_live = self._ws_connected
                     if ws_live:
-                        await asyncio.sleep(interval)
+                        await self._sleep_interruptible(interval)
                         continue
 
                 if (
                         sub.visibility == SubscriptionVisibility.PRIVATE
                         and not self._rest_service.has_private_credentials()
                 ):
-                    await asyncio.sleep(self.POLL_INTERVAL_BALANCE)
+                    await self._sleep_interruptible(self.POLL_INTERVAL_BALANCE)
                     continue
 
                 data, last_order_poll_ms = await asyncio.to_thread(
@@ -434,7 +583,9 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
                     }
                     self._callback(self._provider, sub.visibility, wrapped)
 
-                await asyncio.sleep(interval)
+                await self._sleep_interruptible(interval)
+            except asyncio.CancelledError:
+                return
             except Exception as exc:  # pylint: disable=broad-except
                 consecutive_errors += 1
                 self.app_logger.error(
@@ -444,8 +595,8 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
                     exc,
                 )
                 self._notify_error(f"{sub_type}_{raw_symbol}", type(exc).__name__)
-                backoff = min(self.MAX_ERROR_BACKOFF_SEC, 5.0 * consecutive_errors)
-                await asyncio.sleep(backoff)
+                backoff = self._compute_poll_backoff(exc, consecutive_errors)
+                await self._sleep_interruptible(backoff)
 
     def _fetch_poll_payload(
             self,
@@ -562,7 +713,11 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
             sub_data.payload.get("symbol", "N/A"),
             self._provider,
         )
-        if self._loop and self._loop.is_running():
+        if (
+                sub_data.payload.get("type") != "ticker"
+                and self._loop
+                and self._loop.is_running()
+        ):
             self._tasks[sub_id] = asyncio.run_coroutine_threadsafe(
                 self._poll_subscription(sub_data), self._loop
             )

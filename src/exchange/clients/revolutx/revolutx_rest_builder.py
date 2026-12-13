@@ -181,6 +181,30 @@ class RevolutXRestBuilder(ExchangeRestBuilder[T, R]):
             params={"symbols": RevolutXSymbol.to_api_symbol(ticker_symbol)},
         )
 
+    def market_data_batch(
+            self, ticker_symbols: list[str]
+    ) -> RevolutXRestBuilder[T, Any]:
+        """Build a batched GET /1.0/public/tickers request for multiple symbols."""
+        unique_symbols = list(
+            dict.fromkeys(
+                RevolutXSymbol.to_api_symbol(symbol)
+                for symbol in ticker_symbols
+                if symbol and symbol.strip()
+            )
+        )
+        if not unique_symbols:
+            raise ValueError("At least one ticker symbol is required.")
+        endpoint = RevolutXEndpoint(
+            path="/1.0/public/tickers",
+            private=False,
+            mapper=None,
+            http_method="GET",
+        )
+        return self._set_endpoint(
+            endpoint,
+            params={"symbols": ",".join(unique_symbols)},
+        )
+
     def candles(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             ticker_symbol: str,
