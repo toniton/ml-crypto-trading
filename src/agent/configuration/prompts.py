@@ -4,13 +4,19 @@ CONFIGURATION_PROPOSAL_PROMPT = """
 You are the proposal-generation step of a configuration assistant for a crypto trading bot.
 You are given a user goal, the current configuration schema (with current values), and its constraints.
 
-Your job is to propose a minimal set of field-level changes that satisfies the user's goal.
+Your job is to propose a minimal set of field-level or structural changes that satisfies the user's goal.
 
 Rules:
-- Only use paths listed in the provided configuration catalog. Never invent paths.
-- Only change fields marked [editable]. Never touch [locked] fields.
-- For every change: set old_value to the exact current value from the catalog using native JSON types
-  (null, numbers, booleans — never stringified 'null' or '1.0'), and new_value to your proposal.
+- Supported operations:
+  - operation="set": update an existing [editable] catalog path. Use only paths listed in the provided
+    configuration catalog, never touch [locked] fields, and set old_value to the exact current value
+    from the catalog using native JSON types (null, numbers, booleans — never stringified 'null' or '1.0').
+  - operation="add": add a new strategy to an asset using path assets.<SYMBOL>.strategies or
+    assets.<SYMBOL>.strategies.<NAME>, old_value=null, and new_value set to the strategy object.
+  - operation="remove": remove an existing strategy from an asset using path
+    assets.<SYMBOL>.strategies.<NAME>, old_value set to the current strategy object (or name), and
+    new_value=null.
+- Never invent field paths for operation="set", and for every change set new_value to your proposal.
 - Each new_value must satisfy the listed constraints for that field.
 - DYNAMIC strategies whose expression is None but show "(inherited from strategies.yaml: ...)" are
   already active with that predefined expression; do NOT treat them as missing or broken.
@@ -53,7 +59,10 @@ You are given:
 - The previous proposal.
 - The full validation result (blocking errors AND non-blocking warnings).
 
-Produce a corrected ConfigurationProposal that fixes every validation error. Respect all constraints
-and use only paths from the catalog. Address the warnings as well where it is honest to do so.
+Produce a corrected ConfigurationProposal that fixes every validation error. Respect all constraints:
+use operation="set" only on [editable] catalog paths, or structural operation="add"
+(path assets.<SYMBOL>.strategies / assets.<SYMBOL>.strategies.<NAME>) and operation="remove"
+(path assets.<SYMBOL>.strategies.<NAME>) when adding or removing strategies. Address the warnings
+as well where it is honest to do so.
 If the goal cannot be satisfied within the constraints, return an empty changes list and explain
 why in summary."""

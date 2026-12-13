@@ -2,16 +2,19 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.llm_adapter import ChatTurn, LlmAdapter
 from src.agent.configuration.backtest_regime_service import (
     BacktestRegimePerformanceService,
 )
 from src.agent.configuration.configuration_service import ConfigurationService
+from src.agent.configuration.grounding import ProposalGroundingBuilder
 from src.agent.configuration.models import ConfigurationProposal, ValidationResult
 from src.agent.configuration.prompts import CONFIGURATION_PROPOSAL_PROMPT, VALIDATION_ERROR_PROMPT
 from src.agent.configuration.state import ConfigurationAgentState
 from src.agent.router.models import AgentGoal
 from src.agent.runtime.system_context import format_machine_snapshot
+from src.vcs.application.service import VCSService
 
 
 class GenerateProposalNode:
@@ -29,10 +32,13 @@ class GenerateProposalNode:
             llm: LlmAdapter,
             configuration_service: ConfigurationService,
             regime_performance_service: Optional[BacktestRegimePerformanceService] = None,
+            db_manager: Optional[DatabaseManager] = None,
     ):
         self._llm = llm
         self._configuration_service = configuration_service
         self._regime_performance_service = regime_performance_service
+        self._db_manager = db_manager
+        self._grounding_builder = ProposalGroundingBuilder()
 
     def __call__(self, state: ConfigurationAgentState) -> dict:
         goal: AgentGoal = state["request"].goal
@@ -40,6 +46,17 @@ class GenerateProposalNode:
         history_context: str = self._format_history(state.get("history", []))
         previous: ConfigurationProposal | None = state.get("proposal")
         validation: ValidationResult | None = state.get("validation")
+
+        db_manager = self._db_manager
+        if db_manager is None and isinstance(self._configuration_service.vcs, VCSService):
+            db_manager = self._configuration_service.vcs.db_manager
+
+        grounding_context = self._grounding_builder.build_grounding_context(
+            strategy_registry=self._configuration_service.get_strategy_registry(),
+            db_manager=db_manager,
+            ticker_symbol=goal.target_asset,
+        )
+        grounding_section = f"\n\n{grounding_context}" if grounding_context else ""
 
         tool_context = ""
         if self._llm.__class__.__name__ != "BenchmarkScriptedLlmAdapter":
@@ -73,7 +90,7 @@ class GenerateProposalNode:
                     f"{self._format_goal(goal)}\n\n"
                     f"{history_context}"
                     "CURRENT CONFIGURATION CATALOG\n"
-                    f"{catalog_context}{tool_context}\n\n"
+                    f"{catalog_context}{grounding_section}{tool_context}\n\n"
                     "PREVIOUS PROPOSAL\n"
                     f"{previous.model_dump_json(indent=2)}\n\n"
                     "VALIDATION ERRORS\n"
@@ -88,7 +105,7 @@ class GenerateProposalNode:
                 f"{self._format_goal(goal)}\n\n"
                 f"{history_context}"
                 "CURRENT CONFIGURATION CATALOG\n"
-                f"{catalog_context}{tool_context}"
+                f"{catalog_context}{grounding_section}{tool_context}"
             )
 
         proposal: ConfigurationProposal = self._llm.generate_structured(

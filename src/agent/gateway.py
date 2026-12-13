@@ -274,6 +274,7 @@ class AgentGateway:
                         if vcs.db_manager is not None
                         else None
                     ),
+                    db_manager=vcs.db_manager,
                 ).build(),
                 presentation_node="present_proposal",
                 capabilities=frozenset({"trading_config.read", "asset_config.read", "config.propose"}),

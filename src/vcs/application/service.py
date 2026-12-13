@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel
+from pydantic.alias_generators import to_camel, to_snake
 
 from src.configuration.trading_config import TradingConfig
 from src.core.interfaces.database_manager import DatabaseManager
@@ -106,6 +107,22 @@ class VCSService(ApplicationLoggingMixin):
         return self.compute_config_diff(config_a, config_b)
 
     @classmethod
+    def _normalize_portfolio_keys(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        snake_items: dict[str, Any] = {}
+        camel_items: dict[str, Any] = {}
+        for raw_key, raw_val in value.items():
+            key_str = str(raw_key)
+            normalized_val = cls._normalize_portfolio_keys(raw_val)
+            snake_key = to_snake(key_str)
+            if snake_key != key_str and to_camel(snake_key) == key_str:
+                camel_items[snake_key] = normalized_val
+            else:
+                snake_items[key_str] = normalized_val
+        return {**snake_items, **camel_items}
+
+    @classmethod
     def compute_config_diff(
         cls, config_a: Dict[str, Any], config_b: Dict[str, Any]
     ) -> List[ConfigChange]:
@@ -140,6 +157,9 @@ class VCSService(ApplicationLoggingMixin):
         for key in sorted(all_top):
             va = config_a.get(key)
             vb = config_b.get(key)
+            if key == "portfolio":
+                va = cls._normalize_portfolio_keys(va)
+                vb = cls._normalize_portfolio_keys(vb)
             if va != vb:
                 if isinstance(va, dict) or isinstance(vb, dict):
                     diff_nested(key, va, vb)
@@ -192,16 +212,19 @@ class VCSService(ApplicationLoggingMixin):
                 for field in sorted(all_fields):
                     fa = aa.get(field)
                     fb = ab.get(field)
+                    if field == "portfolio":
+                        fa = cls._normalize_portfolio_keys(fa)
+                        fb = cls._normalize_portfolio_keys(fb)
                     if fa == fb:
                         continue
                     if field == "strategies":
                         strats_a = {
-                            s.get("name", str(i)): s
+                            (s.get("name") or s.get("class_name") or str(i)): s
                             for i, s in enumerate(fa or [])
                             if isinstance(s, dict)
                         }
                         strats_b = {
-                            s.get("name", str(i)): s
+                            (s.get("name") or s.get("class_name") or str(i)): s
                             for i, s in enumerate(fb or [])
                             if isinstance(s, dict)
                         }
@@ -213,6 +236,7 @@ class VCSService(ApplicationLoggingMixin):
                                 changes.append(
                                     ConfigChange(
                                         path=f"assets.{sym}.strategies.{sname}",
+                                        operation="remove",
                                         old_value=strats_a[sname],
                                         new_value=None,
                                         reason="Strategy removed",
@@ -222,6 +246,7 @@ class VCSService(ApplicationLoggingMixin):
                                 changes.append(
                                     ConfigChange(
                                         path=f"assets.{sym}.strategies.{sname}",
+                                        operation="add",
                                         old_value=None,
                                         new_value=strats_b[sname],
                                         reason="Strategy added",

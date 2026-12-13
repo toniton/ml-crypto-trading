@@ -4,6 +4,7 @@ import copy
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field, TypeAdapter
+from pydantic.alias_generators import to_camel, to_snake
 
 from src.configuration.strategies_config import StrategiesConfig
 from src.configuration.strategy_config import StrategyType
@@ -36,7 +37,7 @@ MUTABILITY_KEY = "mutable"
 def get_trading_config_json_schema() -> dict[str, Any]:
     global _TRADING_CONFIG_SCHEMA_CACHE
     if _TRADING_CONFIG_SCHEMA_CACHE is None:
-        _TRADING_CONFIG_SCHEMA_CACHE = TRADING_CONFIG_ADAPTER.json_schema()
+        _TRADING_CONFIG_SCHEMA_CACHE = TRADING_CONFIG_ADAPTER.json_schema(by_alias=False)
     return copy.deepcopy(_TRADING_CONFIG_SCHEMA_CACHE)
 
 
@@ -214,9 +215,22 @@ class ConfigurationSchema:
         return None
 
     @staticmethod
+    def strategy_key(strategy_entry: dict) -> str:
+        name = strategy_entry.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        class_name = strategy_entry.get("class_name")
+        if isinstance(class_name, str) and class_name.strip():
+            return class_name.strip()
+        return ""
+
+    @staticmethod
     def find_asset_strategy_entry(asset_entry: dict, strategy_name: str) -> Optional[dict]:
-        for strategy_entry in asset_entry.get("strategies", []):
-            if strategy_entry.get("name") == strategy_name:
+        strategies = asset_entry.get("strategies")
+        if not isinstance(strategies, list):
+            return None
+        for strategy_entry in strategies:
+            if isinstance(strategy_entry, dict) and ConfigurationSchema.strategy_key(strategy_entry) == strategy_name:
                 return strategy_entry
         return None
 
@@ -224,7 +238,7 @@ class ConfigurationSchema:
     def entry_key(list_entry: dict) -> str:
         if "base_ticker_symbol" in list_entry or "quote_ticker_symbol" in list_entry:
             return ConfigurationSchema.asset_symbol(list_entry)
-        return str(list_entry.get("name", ""))
+        return ConfigurationSchema.strategy_key(list_entry)
 
     @staticmethod
     def _find_list_entry(list_entries: list, key: str) -> Optional[dict]:
@@ -232,6 +246,44 @@ class ConfigurationSchema:
             if isinstance(list_entry, dict) and ConfigurationSchema.entry_key(list_entry) == key:
                 return list_entry
         return None
+
+    @staticmethod
+    def _resolve_dict_key(mapping: dict, key: str) -> Optional[str]:
+        camel_key = to_camel(key)
+        if camel_key != key and camel_key in mapping:
+            return camel_key
+        if key in mapping:
+            return key
+        snake_key = to_snake(key)
+        if snake_key != key and to_camel(snake_key) == key and snake_key in mapping:
+            return snake_key
+        return None
+
+    @staticmethod
+    def resolve_catalog_path(path: str, catalog_by_path: dict[str, ConfigField]) -> Optional[str]:
+        if path in catalog_by_path:
+            return path
+        parts = path.split(".")
+        normalized_parts: list[str] = []
+        changed = False
+        for idx, part in enumerate(parts):
+            is_asset_symbol = idx == 1 and parts[0] == "assets"
+            is_strategy_key = (
+                idx == 3 and len(parts) > 3 and parts[0] == "assets" and parts[2] == "strategies"
+            )
+            if is_asset_symbol or is_strategy_key:
+                normalized_parts.append(part)
+                continue
+            snake = to_snake(part)
+            if snake != part and to_camel(snake) == part:
+                normalized_parts.append(snake)
+                changed = True
+            else:
+                normalized_parts.append(part)
+        if not changed:
+            return None
+        candidate = ".".join(normalized_parts)
+        return candidate if candidate in catalog_by_path else None
 
     @staticmethod
     def _descend_path(root: dict, path_parts: list[str]) -> Any:
@@ -242,9 +294,12 @@ class ConfigurationSchema:
                 if current_value is None:
                     return None
                 continue
-            if not isinstance(current_value, dict) or part not in current_value:
+            if not isinstance(current_value, dict):
                 return None
-            current_value = current_value[part]
+            resolved_key = ConfigurationSchema._resolve_dict_key(current_value, part)
+            if resolved_key is None:
+                return None
+            current_value = current_value[resolved_key]
         return current_value
 
     @staticmethod
@@ -252,16 +307,96 @@ class ConfigurationSchema:
         return ConfigurationSchema._descend_path(raw_config, path.split("."))
 
     @staticmethod
-    def set_value(raw_config: dict, path: str, value: Any, *, allow_create: bool = False) -> bool:
+    def set_value(
+            raw_config: dict,
+            path: str,
+            value: Any,
+            *,
+            allow_create: bool = False,
+            create_missing: bool = False,
+    ) -> bool:
+        create = allow_create or create_missing
         path_parts = path.split(".")
-        target = ConfigurationSchema._descend_path(raw_config, path_parts[:-1])
+        current_value: Any = raw_config
+        for part in path_parts[:-1]:
+            if isinstance(current_value, list):
+                current_value = ConfigurationSchema._find_list_entry(current_value, part)
+                if current_value is None:
+                    return False
+                continue
+            if not isinstance(current_value, dict):
+                return False
+            resolved_key = ConfigurationSchema._resolve_dict_key(current_value, part)
+            if resolved_key is None or current_value[resolved_key] is None:
+                if not create:
+                    return False
+                camel_key = to_camel(part)
+                if camel_key != part:
+                    current_value.pop(camel_key, None)
+                current_value[part] = {}
+                resolved_key = part
+            current_value = current_value[resolved_key]
+
         last_part = path_parts[-1]
-        if not isinstance(target, dict):
+        if not isinstance(current_value, dict):
             return False
-        if not allow_create and last_part not in target:
+        resolved_last = ConfigurationSchema._resolve_dict_key(current_value, last_part)
+        if not create and resolved_last is None:
             return False
-        target[last_part] = value
+        snake_last = to_snake(last_part)
+        target_key = (
+            snake_last
+            if snake_last != last_part and to_camel(snake_last) == last_part
+            else last_part
+        )
+        camel_last = to_camel(target_key)
+        if camel_last != target_key:
+            current_value.pop(camel_last, None)
+        current_value[target_key] = value
         return True
+
+    @staticmethod
+    def parse_strategy_path(path: str) -> tuple[Optional[str], Optional[str]]:
+        """Parse 'assets.<SYM>.strategies' or 'assets.<SYM>.strategies.<NAME>'."""
+        parts = path.split(".")
+        if len(parts) == 3 and parts[0] == "assets" and parts[2] == "strategies":
+            return parts[1], None
+        if len(parts) == 4 and parts[0] == "assets" and parts[2] == "strategies":
+            return parts[1], parts[3]
+        return None, None
+
+    @staticmethod
+    def add_strategy(
+            raw_config: dict, asset_symbol: str, strategy_payload: dict[str, Any]
+    ) -> tuple[bool, str]:
+        asset_entry = ConfigurationSchema.find_asset_entry(raw_config, asset_symbol)
+        if asset_entry is None:
+            return False, f"Unknown asset '{asset_symbol}'."
+        strategy_name = ConfigurationSchema.strategy_key(strategy_payload)
+        if not strategy_name:
+            return False, "Strategy payload must include 'name' or 'class_name'."
+        strategies = asset_entry.get("strategies")
+        if strategies is None:
+            strategies = []
+            asset_entry["strategies"] = strategies
+        if ConfigurationSchema.find_asset_strategy_entry(asset_entry, strategy_name) is not None:
+            return False, f"Strategy '{strategy_name}' already exists on asset '{asset_symbol}'."
+        strategies.append(copy.deepcopy(strategy_payload))
+        return True, ""
+
+    @staticmethod
+    def remove_strategy(raw_config: dict, asset_symbol: str, strategy_name: str) -> tuple[bool, str]:
+        asset_entry = ConfigurationSchema.find_asset_entry(raw_config, asset_symbol)
+        if asset_entry is None:
+            return False, f"Unknown asset '{asset_symbol}'."
+        strategies = asset_entry.get("strategies")
+        if not isinstance(strategies, list):
+            return False, f"Asset '{asset_symbol}' has no strategies configured."
+        for idx, entry in enumerate(strategies):
+            if isinstance(entry, dict) and ConfigurationSchema.strategy_key(entry) == strategy_name:
+                strategies.pop(idx)
+                return True, ""
+        return False, f"Strategy '{strategy_name}' not found on asset '{asset_symbol}'."
 
     def _build_config_field(
             self,
@@ -281,13 +416,35 @@ class ConfigurationSchema:
             inherited_note=inherited_note,
         )
 
-    def _build_top_level_fields(self, raw_config: dict, schema_properties: dict, schema_defs: dict) -> list[ConfigField]:
+    def _expand_object_fields(
+            self,
+            raw_config: dict,
+            base_path: str,
+            properties: dict[str, Any],
+            schema_defs: dict[str, Any],
+    ) -> list[ConfigField]:
         fields: list[ConfigField] = []
-        for field_name, field_schema in schema_properties.items():
-            if field_name == "assets":
-                continue
-            fields.append(self._build_config_field(raw_config, field_name, field_schema, schema_defs))
+        for field_name, field_schema in properties.items():
+            path = f"{base_path}.{field_name}" if base_path else field_name
+            effective_schema = _effective_schema(field_schema, schema_defs)
+            if "properties" in effective_schema:
+                fields.extend(
+                    self._expand_object_fields(
+                        raw_config,
+                        path,
+                        effective_schema["properties"],
+                        schema_defs,
+                    )
+                )
+            else:
+                fields.append(self._build_config_field(raw_config, path, field_schema, schema_defs))
         return fields
+
+    def _build_top_level_fields(self, raw_config: dict, schema_properties: dict, schema_defs: dict) -> list[ConfigField]:
+        top_level_props = {
+            name: schema for name, schema in schema_properties.items() if name != "assets"
+        }
+        return self._expand_object_fields(raw_config, "", top_level_props, schema_defs)
 
     def _build_list_item_fields(
             self,
@@ -311,14 +468,22 @@ class ConfigurationSchema:
                 continue
             for item_field_name, item_field_schema in item_properties.items():
                 path = f"assets.{asset_symbol}.{field_name}.{entry_key}.{item_field_name}"
-                inherited_note = self._inherited_strategy_note(
-                    field_name, list_entry, item_field_name, self.get_value(raw_config, path)
-                )
-                fields.append(
-                    self._build_config_field(
-                        raw_config, path, item_field_schema, schema_defs, inherited_note=inherited_note
+                effective_schema = _effective_schema(item_field_schema, schema_defs)
+                if "properties" in effective_schema:
+                    fields.extend(
+                        self._expand_object_fields(
+                            raw_config, path, effective_schema["properties"], schema_defs
+                        )
                     )
-                )
+                else:
+                    inherited_note = self._inherited_strategy_note(
+                        field_name, list_entry, item_field_name, self.get_value(raw_config, path)
+                    )
+                    fields.append(
+                        self._build_config_field(
+                            raw_config, path, item_field_schema, schema_defs, inherited_note=inherited_note
+                        )
+                    )
         return fields
 
     def _build_nested_object_fields(
@@ -329,11 +494,9 @@ class ConfigurationSchema:
             nested_properties: dict,
             schema_defs: dict,
     ) -> list[ConfigField]:
-        fields: list[ConfigField] = []
-        for nested_field_name, nested_field_schema in nested_properties.items():
-            path = f"assets.{asset_symbol}.{field_name}.{nested_field_name}"
-            fields.append(self._build_config_field(raw_config, path, nested_field_schema, schema_defs))
-        return fields
+        return self._expand_object_fields(
+            raw_config, f"assets.{asset_symbol}.{field_name}", nested_properties, schema_defs
+        )
 
     def _build_asset_fields(self, raw_config: dict, asset_properties: dict, schema_defs: dict) -> list[ConfigField]:
         fields: list[ConfigField] = []
