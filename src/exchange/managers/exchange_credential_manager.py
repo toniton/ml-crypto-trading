@@ -213,13 +213,13 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 repo = uow.get_repository(PostgresExchangeCredentialRepository)
                 cred = repo.get_by_provider(provider_name)
                 return cred if isinstance(cred, ExchangeCredential) else None
-        except Exception as exc:  # pylint: disable=broad-except
-            self.app_logger.debug(
-                "Could not read exchange credentials for %s from DB: %s",
+        except Exception as exc:
+            self.app_logger.error(
+                "Failed to read exchange credentials for %s from DB: %s",
                 provider_name,
                 exc,
             )
-            return None
+            raise
 
     def _resolve_from_env(self, provider_name: str) -> ResolvedExchangeCredentials:
         env_cfg = self._get_env_config()
@@ -372,8 +372,9 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 repo = uow.get_repository(PostgresExchangeCredentialRepository)
                 for cred in repo.get_all():
                     db_map[cred.provider] = cred
-        except Exception as exc:  # pylint: disable=broad-except
-            self.app_logger.debug("Could not list exchange credentials from DB: %s", exc)
+        except Exception as exc:
+            self.app_logger.error("Failed to list exchange credentials from DB: %s", exc)
+            raise
 
         statuses: list[dict[str, Any]] = []
         for spec in self._PROVIDER_SPECS:

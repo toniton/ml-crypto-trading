@@ -16,6 +16,7 @@ from src.configuration.environment_config import (
 )
 from src.core.interfaces.database_manager import DatabaseManager
 from src.database.dao.exchange_credential_dao import ExchangeCredentialDao
+from src.database.noop_database_manager import NoopDatabaseManager
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.database.sqlalchemy_unit_of_work import SqlAlchemyUnitOfWork
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
@@ -187,3 +188,89 @@ class TestExchangeCredentialManager:
             assert err_res["status"] == "error"
             assert "secret-revx-api-key" not in err_res["message"]
             assert "[REDACTED]" in err_res["message"]
+
+    def test_resolve_credentials_fails_closed_on_db_error_instead_of_env_fallback(
+            self,
+    ) -> None:
+        env_pem = _generate_ed25519_pem()
+        env_cfg = self._build_env_config(
+            revx_key="env-api-key-1111",
+            revx_pem=env_pem,
+            revx_region="UK",
+        )
+        failing_db = MagicMock(spec=DatabaseManager)
+        failing_db.get_unit_of_work.side_effect = RuntimeError("DB connection refused")
+
+        manager = ExchangeCredentialManager(
+            db_manager=failing_db,
+            environment_config=env_cfg,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+
+        with pytest.raises(RuntimeError, match="DB connection refused"):
+            manager.resolve_credentials("REVOLUT_X")
+
+    def test_resolve_credentials_fails_closed_on_decryption_error(self) -> None:
+        db = _SqliteDbManager()
+        env_pem = _generate_ed25519_pem()
+        db_pem = _generate_ed25519_pem()
+        env_cfg = self._build_env_config(
+            revx_key="env-api-key-1111",
+            revx_pem=env_pem,
+            revx_region="UK",
+        )
+        writer_manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=env_cfg,
+            cipher=CredentialCipher("primary-encryption-key"),
+        )
+        writer_manager.save_credential(
+            provider="REVOLUT_X",
+            api_key="db-api-key-9876",
+            secret_key=db_pem,
+        )
+
+        reader_manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=env_cfg,
+            cipher=CredentialCipher("wrong-encryption-key"),
+        )
+        with pytest.raises(RuntimeError, match="Failed to decrypt stored credential"):
+            reader_manager.resolve_credentials("REVOLUT_X")
+
+    def test_list_providers_status_propagates_db_error(self) -> None:
+        env_pem = _generate_ed25519_pem()
+        env_cfg = self._build_env_config(
+            revx_key="env-api-key-1111",
+            revx_pem=env_pem,
+        )
+        failing_db = MagicMock(spec=DatabaseManager)
+        failing_db.get_unit_of_work.side_effect = RuntimeError("DB timeout")
+
+        manager = ExchangeCredentialManager(
+            db_manager=failing_db,
+            environment_config=env_cfg,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+
+        with pytest.raises(RuntimeError, match="DB timeout"):
+            manager.list_providers_status()
+
+    def test_noop_database_manager_falls_back_to_env(self) -> None:
+        env_pem = _generate_ed25519_pem()
+        env_cfg = self._build_env_config(
+            revx_key="env-api-key-1111",
+            revx_pem=env_pem,
+            revx_region="EEA",
+        )
+        manager = ExchangeCredentialManager(
+            db_manager=NoopDatabaseManager(),
+            environment_config=env_cfg,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+
+        resolved = manager.resolve_credentials("REVOLUT_X")
+        assert resolved.source == "env"
+        assert resolved.api_key == "env-api-key-1111"
+        statuses = {item["provider"]: item for item in manager.list_providers_status()}
+        assert statuses["REVOLUT_X"]["credential_source"] == "env"

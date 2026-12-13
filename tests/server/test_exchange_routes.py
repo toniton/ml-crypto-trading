@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from unittest.mock import MagicMock
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -113,3 +114,27 @@ class TestExchangeRoutes:
             },
         )
         assert resp.status_code == 400
+
+    def test_list_and_delete_return_500_on_db_error(self) -> None:
+        env_cfg = EnvironmentConfig(
+            app_env=AppEnvEnum.STAGING,
+            database_connection_host="localhost",
+        )
+        failing_db = MagicMock(spec=DatabaseManager)
+        failing_db.get_unit_of_work.side_effect = RuntimeError("DB offline")
+        manager = ExchangeCredentialManager(
+            db_manager=failing_db,
+            environment_config=env_cfg,
+            cipher=CredentialCipher("route-test-key"),
+        )
+        app = FastAPI()
+        app.include_router(create_exchange_router(manager))
+        client = TestClient(app)
+
+        list_resp = client.get("/api/v1/exchanges")
+        assert list_resp.status_code == 500
+        assert "DB offline" not in list_resp.text
+
+        del_resp = client.delete("/api/v1/exchanges/credentials/REVOLUT_X")
+        assert del_resp.status_code == 500
+        assert "DB offline" not in del_resp.text

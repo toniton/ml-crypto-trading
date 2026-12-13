@@ -38,9 +38,15 @@ def create_exchange_router(
 
     @router.get("")
     async def list_exchanges_endpoint():
-        return {
-            "exchanges": credential_manager.list_providers_status(),
-        }
+        try:
+            return {
+                "exchanges": credential_manager.list_providers_status(),
+            }
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to list exchange credentials.",
+            ) from exc
 
     @router.post("/credentials")
     async def save_exchange_credentials_endpoint(req: SaveExchangeCredentialRequest):
@@ -79,6 +85,11 @@ def create_exchange_router(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=str(exc),
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to delete credentials for '{provider}'.",
             ) from exc
 
     @router.post("/test-connection")
