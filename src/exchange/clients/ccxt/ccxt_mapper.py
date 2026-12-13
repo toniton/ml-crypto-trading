@@ -31,12 +31,17 @@ class CCXTTickerMapper(Mapper[Dict[str, Any], MarketData], CCXTBaseMapper):
     def map(self, source: Dict[str, Any]) -> MarketData:
         bid = source.get('bid')
         ask = source.get('ask')
+        volume = source.get('baseVolume')
+        high = source.get('high')
+        low = source.get('low')
+        close = source.get('close')
+        timestamp = source.get('timestamp')
         return MarketData(
-            volume=Decimal(str(source.get('baseVolume', 0))),
-            high_price=Decimal(str(source.get('high', 0))),
-            low_price=Decimal(str(source.get('low', 0))),
-            close_price=Decimal(str(source.get('close', 0))),
-            timestamp=source.get('timestamp', 0) / 1000.0 if source.get('timestamp') else 0,
+            volume=Decimal(str(volume)) if volume is not None else Decimal("0"),
+            high_price=Decimal(str(high)) if high is not None else Decimal("0"),
+            low_price=Decimal(str(low)) if low is not None else Decimal("0"),
+            close_price=Decimal(str(close)) if close is not None else Decimal("0"),
+            timestamp=timestamp / 1000.0 if timestamp is not None else 0,
             bid_price=Decimal(str(bid)) if bid is not None else None,
             ask_price=Decimal(str(ask)) if ask is not None else None,
         )
@@ -74,10 +79,30 @@ class CCXTCandleMapper(Mapper[List[Any], Candle], CCXTBaseMapper):
 class CCXTAccountBalanceMapper(Mapper[Dict[str, Any], List[AccountBalance]], CCXTBaseMapper):
     def map(self, source: Dict[str, Any]) -> List[AccountBalance]:
         balances: List[AccountBalance] = []
-        info = source.get("info", {})
+        free_map = source.get("free")
+        if isinstance(free_map, dict) and free_map:
+            for currency, raw_free in free_map.items():
+                if raw_free is None:
+                    continue
+                free_balance = Decimal(str(raw_free))
+                if free_balance <= Decimal("0"):
+                    continue
+                balances.append(
+                    AccountBalance(
+                        currency=currency,
+                        available_balance=free_balance,
+                    )
+                )
+            return balances
+
+        info = source.get("info")
+        if not isinstance(info, dict):
+            return balances
+
         for balance in info.get("balances", []):
             currency = balance.get("asset")
-            free_balance = Decimal(str(balance.get("free", "0")))
+            raw_free = balance.get("free", "0")
+            free_balance = Decimal(str(raw_free)) if raw_free is not None else Decimal("0")
 
             if free_balance <= Decimal("0"):
                 continue
@@ -85,7 +110,7 @@ class CCXTAccountBalanceMapper(Mapper[Dict[str, Any], List[AccountBalance]], CCX
             balances.append(
                 AccountBalance(
                     currency=currency,
-                    available_balance=free_balance
+                    available_balance=free_balance,
                 )
             )
         return balances
@@ -96,24 +121,36 @@ class CCXTOrderMapper(Mapper[Dict[str, Any], Order], CCXTBaseMapper):
         self._provider_name = provider_name
 
     def map(self, source: Dict[str, Any]) -> Order:
-        status = self._map_status(source.get('status'))
+        status = self._map_status(source.get('status') or '')
         fee = source.get('fee')
-        fees = Decimal(str(fee.get('cost', 0))) if fee and fee.get('cost') is not None else None
+        fees = (
+            Decimal(str(fee.get('cost', 0)))
+            if isinstance(fee, dict) and fee.get('cost') is not None
+            else None
+        )
         avg = source.get('average')
         fill_price = Decimal(str(avg)) if avg is not None else None
+        raw_price = source.get('price')
+        price = Decimal(str(raw_price)) if raw_price is not None else Decimal("0")
+        raw_amount = source.get('amount')
+        quantity = str(raw_amount) if raw_amount is not None else "0"
+        raw_side = source.get('side') or 'buy'
+        raw_timestamp = source.get('timestamp')
+        created_time = raw_timestamp / 1000.0 if raw_timestamp is not None else 0.0
+        executed_time = (
+            created_time
+            if status == OrderStatus.COMPLETED and raw_timestamp is not None
+            else None
+        )
         return Order(
             uuid=source.get('clientOrderId') or source.get('id'),
             provider_name=self._provider_name,
-            ticker_symbol=source.get('symbol'),
-            price=Decimal(str(source.get('price', 0))),
-            quantity=str(source.get('amount', 0)),
-            trade_action=TradeAction(source.get('side').upper()),
-            created_time=source.get('timestamp', 0) / 1000.0,
-            executed_time=(
-                source.get('timestamp', 0) / 1000.0
-                if status == OrderStatus.COMPLETED and source.get('timestamp')
-                else None
-            ),
+            ticker_symbol=source.get('symbol') or '',
+            price=price,
+            quantity=quantity,
+            trade_action=TradeAction(str(raw_side).upper()),
+            created_time=created_time,
+            executed_time=executed_time,
             status=status,
             fees=fees,
             fill_price=fill_price,
@@ -156,8 +193,8 @@ class CCXTFeesMapper(Mapper[Dict[str, Any], Optional[Fees]], CCXTBaseMapper):
             return None
 
         return Fees(
-            maker_fee_pct=Decimal(maker) * Decimal(100),
-            taker_fee_pct=Decimal(taker) * Decimal(100)
+            maker_fee_pct=Decimal(str(maker)) * Decimal(100),
+            taker_fee_pct=Decimal(str(taker)) * Decimal(100),
         )
 
 

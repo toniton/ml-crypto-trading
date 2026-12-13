@@ -75,9 +75,11 @@ from src.core.interfaces.trading_engine_proxy import TradingEngineProxy
 from src.server.routes.agent_action_routes import create_agent_action_router
 from src.server.routes.decision_routes import create_decision_router
 from src.server.routes.engine_routes import create_engine_router
+from src.server.routes.exchange_routes import create_exchange_router
 from src.server.routes.expression_routes import create_expression_router
 from src.server.routes.health_routes import create_health_router
 from src.server.routes.llm_routes import create_llm_router
+from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
 from src.server.routes.reconciliation_routes import create_reconciliation_router
 from src.server.routes.runtime_debug_routes import create_runtime_debug_router
 from src.server.routes.timeline_routes import create_timeline_router
@@ -182,6 +184,7 @@ class ChatApp:
             llm_manager: LlmRuntimeManager,
             retention_manager: RetentionManager,
             runtime_debug_service: Optional[RuntimeDebugService] = None,
+            exchange_credential_manager: Optional[ExchangeCredentialManager] = None,
     ) -> FastAPI:
         conversation_service = ConversationService(db_manager)
         configuration_service = ConfigurationService(db_manager)
@@ -230,7 +233,12 @@ class ChatApp:
         app.state.trading_proxy = trading_proxy
         app.state.conversation_service = conversation_service
         app.state.configuration_service = configuration_service
+        resolved_exchange_credential_manager = (
+            exchange_credential_manager
+            or ExchangeCredentialManager(db_manager=db_manager)
+        )
         app.state.llm_manager = llm_manager
+        app.state.exchange_credential_manager = resolved_exchange_credential_manager
         app.state.proposal_store = CachedProposalStore(conversations=conversation_service)
         app.state.runtime_collector = runtime_collector
         app.state.order_lifecycle_collector = order_lifecycle_collector
@@ -271,6 +279,7 @@ class ChatApp:
         app.include_router(create_retention_router(retention_manager))
         app.include_router(create_runtime_debug_router(runtime_debug_service))
         app.include_router(create_llm_router(llm_manager))
+        app.include_router(create_exchange_router(resolved_exchange_credential_manager))
         app.include_router(
             create_agent_action_router(
                 event_bus=event_bus,

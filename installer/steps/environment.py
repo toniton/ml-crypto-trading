@@ -1,8 +1,10 @@
 """Environment file (.env) generation and synchronization step."""
 
+import base64
 from datetime import datetime
 from pathlib import Path
 import re
+import secrets
 import shutil
 from typing import Dict
 
@@ -61,6 +63,10 @@ class EnvironmentStep(BaseStep):
                 result[key.strip()] = val.strip()
         return result
 
+    @staticmethod
+    def _generate_encryption_key() -> str:
+        return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("utf-8")
+
     def _build_variable_map(self, context: InstallerContext, is_pre_existing: bool = True) -> Dict[str, str]:
         existing = self._read_existing_env(context.env_file_path) if is_pre_existing else {}
 
@@ -69,6 +75,9 @@ class EnvironmentStep(BaseStep):
             "LOG_LEVEL": context.app.log_level,
             "TENANT_USER_ID": context.app.tenant_user_id,
         }
+
+        if not existing.get("CREDENTIAL_ENCRYPTION_KEY", "").strip():
+            var_map["CREDENTIAL_ENCRYPTION_KEY"] = self._generate_encryption_key()
 
         if context.database.mode != DatabaseMode.SKIP:
             host_val = context.database.host_with_port

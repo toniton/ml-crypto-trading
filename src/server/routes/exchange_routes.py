@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Optional
+
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field
+
+from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
+
+
+class SaveExchangeCredentialRequest(BaseModel):
+    """Payload for saving or updating exchange API credentials."""
+
+    provider: str = Field(description="Exchange provider identifier (e.g. CCXT_REVOLUTX).")
+    api_key: Optional[str] = Field(default=None, description="Exchange API key.")
+    secret_key: Optional[str] = Field(default=None, description="HMAC secret key.")
+    private_key: Optional[str] = Field(
+        default=None,
+        description="Ed25519 PEM private key (used by Revolut X).",
+    )
+    extra_config: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Non-secret provider settings (e.g. region, fee overrides).",
+    )
+
+
+class TestExchangeConnectionRequest(BaseModel):
+    """Payload for testing authenticated exchange connectivity."""
+
+    provider: str = Field(description="Exchange provider identifier to test.")
+
+
+def create_exchange_router(
+        credential_manager: ExchangeCredentialManager,
+) -> APIRouter:
+    """Create FastAPI router for managing exchange credentials."""
+    router = APIRouter(prefix="/api/v1/exchanges", tags=["exchanges"])
+
+    @router.get("")
+    async def list_exchanges_endpoint():
+        return {
+            "exchanges": credential_manager.list_providers_status(),
+        }
+
+    @router.post("/credentials")
+    async def save_exchange_credentials_endpoint(req: SaveExchangeCredentialRequest):
+        try:
+            updated = credential_manager.save_credential(
+                provider=req.provider,
+                api_key=req.api_key,
+                secret_key=req.secret_key,
+                private_key=req.private_key,
+                extra_config=req.extra_config,
+            )
+            return {
+                "provider": updated["provider"],
+                "status": "saved",
+                "exchange": updated,
+            }
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to save credentials for '{req.provider}': {exc}",
+            ) from exc
+
+    @router.delete("/credentials/{provider}")
+    async def delete_exchange_credentials_endpoint(provider: str):
+        try:
+            deleted = credential_manager.delete_credential(provider)
+            return {
+                "provider": provider.strip().upper(),
+                "deleted": deleted,
+            }
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+    @router.post("/test-connection")
+    async def test_exchange_connection_endpoint(req: TestExchangeConnectionRequest):
+        try:
+            return await asyncio.to_thread(
+                credential_manager.test_connection,
+                req.provider,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Connection test failed for '{req.provider}': {exc}",
+            ) from exc
+
+    return router

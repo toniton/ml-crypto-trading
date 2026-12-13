@@ -1,0 +1,188 @@
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
+from pydantic import SecretStr
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.orm import sessionmaker
+
+from src.configuration.environment_config import (
+    AppEnvEnum,
+    CCXTProviderSettings,
+    EnvironmentConfig,
+    RevolutXCredentials,
+)
+from src.core.interfaces.database_manager import DatabaseManager
+from src.database.dao.exchange_credential_dao import ExchangeCredentialDao
+from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
+from src.database.sqlalchemy_unit_of_work import SqlAlchemyUnitOfWork
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
+from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
+from src.security.credential_cipher import CredentialCipher
+
+
+class _SqliteDbManager(DatabaseManager):
+    def __init__(self) -> None:
+        self._engine = sa.create_engine("sqlite:///:memory:")
+        SqlAlchemyDatabaseManager.BaseTableModel.metadata.create_all(
+            self._engine, tables=[ExchangeCredentialDao.__table__]
+        )
+        self._factory = sessionmaker(bind=self._engine)
+
+    def get_engine(self):
+        return self._engine
+
+    def initialize(self) -> None:
+        pass
+
+    @contextmanager
+    def get_unit_of_work(self):
+        uow = SqlAlchemyUnitOfWork(self._factory())
+        with uow:
+            yield uow
+
+
+def _generate_ed25519_pem() -> str:
+    priv = Ed25519PrivateKey.generate()
+    return priv.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("utf-8")
+
+
+class TestExchangeCredentialManager:
+    @staticmethod
+    def _build_env_config(
+            revx_key: str | None = None,
+            revx_pem: str | None = None,
+            revx_region: str | None = None,
+    ) -> EnvironmentConfig:
+        return EnvironmentConfig(
+            app_env=AppEnvEnum.STAGING,
+            database_connection_host="localhost",
+            ccxt_providers=CCXTProviderSettings(
+                revolutx=RevolutXCredentials(
+                    api_key=revx_key,
+                    private_key=SecretStr(revx_pem) if revx_pem else None,
+                    region=revx_region,
+                )
+            ),
+        )
+
+    def test_db_precedence_over_env_fallback_and_hot_reload(self) -> None:
+        db = _SqliteDbManager()
+        env_pem = _generate_ed25519_pem()
+        db_pem = _generate_ed25519_pem()
+        env_cfg = self._build_env_config(
+            revx_key="env-api-key-1111",
+            revx_pem=env_pem,
+            revx_region="UK",
+        )
+        rest_manager = MagicMock()
+        ws_manager = MagicMock()
+        rest_service = MagicMock()
+        ws_service = MagicMock()
+        rest_manager.find.return_value = rest_service
+        ws_manager.find.return_value = ws_service
+
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=env_cfg,
+            rest_manager=rest_manager,
+            websocket_manager=ws_manager,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+
+        # Fallback to .env before DB write
+        resolved_env = manager.resolve_credentials(ExchangeProvidersEnum.CCXT_REVOLUTX)
+        assert resolved_env.source == "env"
+        assert resolved_env.api_key == "env-api-key-1111"
+        assert resolved_env.extra_config == {"region": "UK"}
+
+        # Save to DB overrides .env and triggers hot-reload
+        saved_status = manager.save_credential(
+            provider="CCXT_REVOLUTX",
+            api_key="db-api-key-9876",
+            private_key=db_pem,
+            extra_config={"region": "EEA", "taker_fee_pct": "0.05"},
+        )
+        assert saved_status["has_credentials"] is True
+        assert saved_status["credential_source"] == "database"
+        assert saved_status["masked_api_key"] == "••••••••9876"
+        assert saved_status["has_private_key"] is True
+        rest_service.reload_credentials.assert_called_once()
+        ws_service.reload_credentials.assert_called_once()
+
+        resolved_db = manager.resolve_credentials("CCXT_REVOLUTX")
+        assert resolved_db.source == "database"
+        assert resolved_db.api_key == "db-api-key-9876"
+        assert resolved_db.private_key == db_pem.strip()
+
+        # Deleting DB credential reverts to .env fallback and triggers hot-reload
+        assert manager.delete_credential("CCXT_REVOLUTX") is True
+        assert manager.resolve_credentials("CCXT_REVOLUTX").source == "env"
+        assert rest_service.reload_credentials.call_count == 2
+        assert ws_service.reload_credentials.call_count == 2
+
+    def test_validates_ed25519_private_key_rejects_invalid_and_rsa(self) -> None:
+        db = _SqliteDbManager()
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=self._build_env_config(),
+            cipher=CredentialCipher(None),
+        )
+
+        with pytest.raises(ValueError, match="Invalid private key PEM"):
+            manager.save_credential(
+                provider="CCXT_REVOLUTX",
+                api_key="key",
+                private_key="not-a-pem",
+            )
+
+        rsa_pem = generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode("utf-8")
+        with pytest.raises(ValueError, match="must be an Ed25519 key"):
+            manager.save_credential(
+                provider="CCXT_REVOLUTX",
+                api_key="key",
+                private_key=rsa_pem,
+            )
+
+    def test_test_connection_success_and_sanitized_error(self) -> None:
+        db = _SqliteDbManager()
+        pem = _generate_ed25519_pem()
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=self._build_env_config(),
+            cipher=CredentialCipher(None),
+        )
+        manager.save_credential(
+            provider="CCXT_REVOLUTX",
+            api_key="secret-revx-api-key",
+            private_key=pem,
+        )
+
+        mock_exchange = MagicMock()
+        with patch.dict(
+                ExchangeCredentialManager._CCXT_CLASSES,
+                {"CCXT_REVOLUTX": MagicMock(return_value=mock_exchange)},
+        ):
+            ok_res = manager.test_connection("CCXT_REVOLUTX")
+            assert ok_res["status"] == "connected"
+            assert "latency_ms" in ok_res
+            mock_exchange.fetch_balance.assert_called_once()
+
+            mock_exchange.fetch_balance.side_effect = RuntimeError(
+                "Auth failed for secret-revx-api-key"
+            )
+            err_res = manager.test_connection("CCXT_REVOLUTX")
+            assert err_res["status"] == "error"
+            assert "secret-revx-api-key" not in err_res["message"]
+            assert "[REDACTED]" in err_res["message"]

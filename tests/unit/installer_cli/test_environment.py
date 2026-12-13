@@ -1,5 +1,8 @@
+from cryptography.fernet import Fernet
+
 from installer.context import InstallerContext
 from installer.steps.environment import EnvironmentStep
+from src.security.credential_cipher import CredentialCipher
 
 
 def test_environment_step_name():
@@ -98,3 +101,43 @@ def test_environment_step_fresh_run_uses_context_password_not_example(tmp_path):
     step.run(context)
     env_content = (tmp_path / ".env").read_text(encoding="utf-8")
     assert "POSTGRES_PASSWORD=postgres" in env_content
+
+
+def test_environment_step_generates_valid_credential_encryption_key_when_missing(tmp_path):
+    context = InstallerContext(
+        project_root=tmp_path,
+        venv_dir=tmp_path / "venv",
+        interactive=False,
+    )
+    step = EnvironmentStep()
+    step.run(context)
+
+    env_lines = (tmp_path / ".env").read_text(encoding="utf-8").splitlines()
+    key_lines = [line for line in env_lines if line.startswith("CREDENTIAL_ENCRYPTION_KEY=")]
+    assert len(key_lines) == 1
+    generated_key = key_lines[0].split("=", 1)[1]
+    assert len(generated_key) > 0
+    Fernet(generated_key.encode("utf-8"))
+
+    cipher = CredentialCipher(generated_key)
+    encrypted = cipher.encrypt("revx-secret")
+    assert cipher.decrypt(encrypted) == "revx-secret"
+
+
+def test_environment_step_preserves_existing_credential_encryption_key(tmp_path):
+    existing_key = Fernet.generate_key().decode("utf-8")
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"CREDENTIAL_ENCRYPTION_KEY={existing_key}\n",
+        encoding="utf-8",
+    )
+    context = InstallerContext(
+        project_root=tmp_path,
+        venv_dir=tmp_path / "venv",
+        interactive=False,
+    )
+    step = EnvironmentStep()
+    step.run(context)
+
+    env_content = env_file.read_text(encoding="utf-8")
+    assert f"CREDENTIAL_ENCRYPTION_KEY={existing_key}" in env_content

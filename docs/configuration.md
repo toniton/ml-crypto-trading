@@ -22,10 +22,14 @@ These properties control the fundamental behavior of the bot, runtime modes, and
 | Postgres DB    | -                          | `POSTGRES_DATABASE`        | Database name                                        | `trading_bot`    |
 | Log Directory  | -                          | `LOG_DIR`                  | Destination folder for log files                     | `.`              |
 | Log Level      | -                          | `LOG_LEVEL`                | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`)  | Env-dependent    |
+| Tenant User ID | -                          | `TENANT_USER_ID`           | Tenant identifier for multi-tenant RLS isolation     | `default`        |
+| Credential Key | -                          | `CREDENTIAL_ENCRYPTION_KEY` | Fernet key/passphrase encrypting DB exchange secrets | Auto-generated locally |
 
 ### Exchange & CCXT Credentials
 
-Credentials can be supplied via environment variables with nested delimiters (`__`):
+Exchange API credentials are primarily configured in the UI (**Settings -> Exchanges**), encrypted at rest in PostgreSQL (`exchange_credentials`, tenant-scoped by `user_id` with Row-Level Security), and hot-reloaded at runtime without restarting the bot. Supported providers include `CRYPTO_DOT_COM`, `CCXT_BINANCE`, `CCXT_KRAKEN`, `CCXT_COINBASE`, `CCXT_BYBIT`, `CCXT_KUCOIN`, and `CCXT_REVOLUTX` (Ed25519 PEM authentication).
+
+Environment variables with nested delimiters (`__`) serve as an optional fallback when no database record exists for a provider:
 
 ```env
 # Crypto.com Native
@@ -39,7 +43,38 @@ CCXT_PROVIDERS__KRAKEN__API_KEY=your_kraken_key
 CCXT_PROVIDERS__KRAKEN__SECRET_KEY=your_kraken_secret
 CCXT_PROVIDERS__COINBASE__API_KEY=your_coinbase_key
 CCXT_PROVIDERS__COINBASE__SECRET_KEY=your_coinbase_secret
+
+# Revolut X (Ed25519)
+CCXT_PROVIDERS__REVOLUTX__API_KEY=your_64_char_api_key
+CCXT_PROVIDERS__REVOLUTX__PRIVATE_KEY_PATH=/path/to/revolutx_ed25519_private.pem
+CCXT_PROVIDERS__REVOLUTX__REGION=EEA
 ```
+
+#### Encryption Key Management (`CREDENTIAL_ENCRYPTION_KEY`)
+
+Stored secrets (`api_key`, `secret_key`, `private_key`) are encrypted with `CredentialCipher` (Fernet symmetric encryption, prefixed with `enc:v1:`). Keeping `CREDENTIAL_ENCRYPTION_KEY` consistent across restarts and redeploys ensures persisted exchange credentials and historical state remain decryptable and recoverable:
+
+- **Local setup**: `scripts/setup.sh`, `scripts/setup.ps1`, and `install.sh` automatically generate a 32-byte URL-safe base64 Fernet key into `.env` on first run and preserve it on subsequent runs.
+- **Cloud deployments (per-`TENANT_USER_ID` secret injection)**: Provision one persistent key per `TENANT_USER_ID` in your cloud secret store (create once, never overwrite on redeploy) and inject it into the container environment as `CREDENTIAL_ENCRYPTION_KEY`. `deploy/cloud-entrypoint.sh` fails fast if `CREDENTIAL_ENCRYPTION_KEY` is missing (unless `ALLOW_UNENCRYPTED_CREDENTIALS=true` is explicitly set for non-production):
+  - **AWS SSM Parameter Store**: Store as a `SecureString` at `/mct/tenants/${TENANT_USER_ID}/credential_encryption_key` and bind it via ECS Task Definition `secrets[].valueFrom` or App Runner `RuntimeEnvironmentSecrets`.
+    ```bash
+    PARAM_NAME="/mct/tenants/${TENANT_USER_ID}/credential_encryption_key"
+    if ! aws ssm get-parameter --name "${PARAM_NAME}" >/dev/null 2>&1; then
+      KEY=$(python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())")
+      aws ssm put-parameter --name "${PARAM_NAME}" --type SecureString --value "${KEY}"
+    fi
+    ```
+  - **GCP Secret Manager**: Store as `mct-tenant-<sanitized_user_id>-credential-encryption-key` (labeled `tenant_user_id=${TENANT_USER_ID}`) and mount it on Cloud Run with `--set-secrets=CREDENTIAL_ENCRYPTION_KEY=<secret_name>:latest`.
+    ```bash
+    SAFE_TENANT=$(echo "${TENANT_USER_ID}" | tr -c 'a-zA-Z0-9_-' '-')
+    SECRET_NAME="mct-tenant-${SAFE_TENANT}-credential-encryption-key"
+    if ! gcloud secrets describe "${SECRET_NAME}" >/dev/null 2>&1; then
+      gcloud secrets create "${SECRET_NAME}" --replication-policy=automatic --labels="tenant_user_id=${SAFE_TENANT}"
+      python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(), end='')" | \
+        gcloud secrets versions add "${SECRET_NAME}" --data-file=-
+    fi
+    ```
+  - **Key rotation readiness**: Ciphertext values are tagged with `enc:v1:`, allowing seamless future `MultiFernet` rotation if a previous-key list is introduced.
 
 ### Backtest Configuration
 

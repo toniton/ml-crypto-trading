@@ -68,9 +68,9 @@ class TestCCXTInitialization(unittest.TestCase):
             self.addCleanup(app.shutdown)
             app.startup()
 
-        # Supported providers: 'binance', 'kraken', 'coinbase', 'bybit', 'kucoin' (5) + 'cryptodotcom' (1)
+        # Supported providers: 'binance', 'kraken', 'coinbase', 'bybit', 'kucoin', 'revolutx' (6) + 'cryptodotcom' (1)
         ccxt_providers = CCXTExchangeRestService.get_supported_providers()
-        self.assertEqual(len(ccxt_providers), 5)
+        self.assertEqual(len(ccxt_providers), 6)
 
         # Verify REST services registered
         for provider in list(ccxt_providers) + [ExchangeProvidersEnum.CRYPTO_DOT_COM]:
@@ -82,5 +82,5 @@ class TestCCXTInitialization(unittest.TestCase):
             provider_name = provider.value if isinstance(provider, ExchangeProvidersEnum) else provider
             self.assertTrue(app._managers.websocket_manager.get_service(provider_name) is not None)
 
-        self.assertEqual(mock_rest_init.call_count, 5)
-        self.assertEqual(mock_ws_init.call_count, 5)
+        self.assertEqual(mock_rest_init.call_count, 6)
+        self.assertEqual(mock_ws_init.call_count, 6)

@@ -8,10 +8,12 @@ from websocket import WebSocketApp
 
 from src.configuration.exchanges_config import ExchangesConfig
 from src.core.interfaces.auth_handler import AuthHandler
+from src.core.interfaces.exchange_credential_provider import ExchangeCredentialProvider
 from src.core.interfaces.exchange_websocket_builder import ExchangeWebSocketBuilder
 from src.core.interfaces.exchange_websocket_service import ExchangeWebSocketService
 from src.core.interfaces.heartbeat_handler import HeartbeatHandler
 from src.core.interfaces.subscription_data import SubscriptionVisibility
+from src.entities.exchange_credential import ResolvedExchangeCredentials
 from src.exchange.clients.cryptodotcom.cryptodotcom_websocket_builder import CryptoDotComWebSocketBuilder
 from src.exchange.clients.cryptodotcom.handlers.auths.cryptodotcom_auth_handler import CryptoDotComAuthHandler
 from src.exchange.clients.cryptodotcom.handlers.heartbeats.cryptodotcom_heartbeat_handler import \
@@ -23,10 +25,23 @@ from src.logging.application_logging_mixin import ApplicationLoggingMixin
 class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
     _SUPPORTED_PROVIDERS: ClassVar[set[str]] = {ExchangeProvidersEnum.CRYPTO_DOT_COM.name.lower()}
 
-    def __init__(self, provider: str = None):
+    def __init__(
+            self,
+            provider: str = None,
+            credential_manager: Optional[ExchangeCredentialProvider] = None,
+    ):
         config = ExchangesConfig()
         self._provider = provider or ExchangeProvidersEnum.CRYPTO_DOT_COM.name.lower()
+        self._credential_manager = credential_manager
         self._websocket_url = config.crypto_dot_com.websocket_endpoint
+        self._api_key: Optional[str] = None
+        self._secret_key: Optional[str] = None
+        if credential_manager is not None:
+            resolved = credential_manager.resolve_credentials(
+                ExchangeProvidersEnum.CRYPTO_DOT_COM
+            )
+            self._api_key = resolved.api_key
+            self._secret_key = resolved.secret_key
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._connections: dict[str, dict[SubscriptionVisibility, WebSocketApp | None]] = {}
@@ -37,6 +52,22 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         self._callback: Optional[Callable] = None
         self._connection_events: dict[str, threading.Event] = {}
         self._auth_events: dict[str, threading.Event] = {}
+
+    def reload_credentials(self, credentials: ResolvedExchangeCredentials) -> None:
+        """Refresh Crypto.com WebSocket auth credentials at runtime."""
+        with self._lock:
+            self._api_key = credentials.api_key
+            self._secret_key = credentials.secret_key
+            private_conn = self._connections.get(self.get_provider_name(), {}).get(
+                SubscriptionVisibility.PRIVATE
+            )
+        if private_conn is not None:
+            try:
+                private_conn.close()
+            except Exception as exc:  # pylint: disable=broad-except
+                self.app_logger.debug(
+                    "Error closing Crypto.com private WebSocket on reload: %s", exc
+                )
 
     @classmethod
     def get_supported_providers(cls) -> set[str]:
@@ -50,9 +81,14 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         return self._websocket_url + endpoint
 
     def get_auth_request(self) -> dict:
-        return CryptoDotComAuthHandler().get_auth_request()
+        return self.get_auth_handler().get_auth_request()
 
     def get_auth_handler(self) -> Optional[AuthHandler]:
+        if self._api_key is not None or self._secret_key is not None:
+            return CryptoDotComAuthHandler(
+                api_key=self._api_key,
+                secret_key=self._secret_key,
+            )
         return CryptoDotComAuthHandler()
 
     def get_heartbeat_handler(self) -> Optional[HeartbeatHandler]:

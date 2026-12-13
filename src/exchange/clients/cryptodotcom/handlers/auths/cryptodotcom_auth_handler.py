@@ -11,10 +11,18 @@ from src.logging.application_logging_mixin import ApplicationLoggingMixin
 
 
 class CryptoDotComAuthHandler(ApplicationLoggingMixin, AuthHandler):
-    def __init__(self):
-        config = ExchangesConfig()
-        self._api_key = config.crypto_dot_com.api_key
-        self._secret_key = config.crypto_dot_com.secret_key
+    def __init__(
+            self,
+            api_key: Optional[str] = None,
+            secret_key: Optional[str] = None,
+    ):
+        if api_key is not None or secret_key is not None:
+            self._api_key = api_key
+            self._secret_key = secret_key
+        else:
+            config = ExchangesConfig()
+            self._api_key = config.crypto_dot_com.api_key
+            self._secret_key = config.crypto_dot_com.secret_key
 
     def is_auth_response(self, message: dict) -> bool:
         return "method" in message and message["method"] == "public/auth"
