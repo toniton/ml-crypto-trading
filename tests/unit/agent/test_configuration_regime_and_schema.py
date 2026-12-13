@@ -1069,3 +1069,25 @@ class TestReviewCommentFixes:
         assert [s["name"] for s in patched_stale["assets"][0]["strategies"]] == [
             "RsiOverboughtSell"
         ]
+
+    def test_remove_strategy_handles_null_strategies_without_type_error(self) -> None:
+        raw = _make_raw_config()
+        raw["assets"][0]["strategies"] = None
+        assert ConfigurationSchema.find_asset_strategy_entry(raw["assets"][0], "RsiOversoldBuy") is None
+        svc = _make_service(raw)
+
+        proposal = ConfigurationProposal(
+            summary="remove when asset strategies is null",
+            changes=[
+                ConfigChange(
+                    path="assets.BTC_USD.strategies.RsiOversoldBuy",
+                    operation="remove",
+                    old_value="RsiOversoldBuy",
+                    new_value=None,
+                    reason="test",
+                )
+            ],
+        )
+        result = svc.validate_proposal(proposal)
+        assert result.valid is False
+        assert any("no strategies configured" in err for err in result.errors)

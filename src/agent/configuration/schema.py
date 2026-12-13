@@ -226,7 +226,10 @@ class ConfigurationSchema:
 
     @staticmethod
     def find_asset_strategy_entry(asset_entry: dict, strategy_name: str) -> Optional[dict]:
-        for strategy_entry in asset_entry.get("strategies", []):
+        strategies = asset_entry.get("strategies")
+        if not isinstance(strategies, list):
+            return None
+        for strategy_entry in strategies:
             if isinstance(strategy_entry, dict) and ConfigurationSchema.strategy_key(strategy_entry) == strategy_name:
                 return strategy_entry
         return None
