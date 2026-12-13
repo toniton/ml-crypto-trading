@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import threading
 import uuid
 from dataclasses import dataclass
@@ -7,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
 
+from api.interfaces.candle import Candle
+from api.interfaces.market_data import MarketData
 from api.interfaces.promotion import (
     CreateSimulatedRunRequest,
     PromotionLifecycleState,
@@ -25,9 +28,12 @@ from src.database.repositories.providers.postgres_promotion_repository import (
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.server.services.canonical_config import CanonicalConfigService
 from src.server.services.promotion_policy import PromotionPolicy
+from src.server.services.promotion_policy_service import PromotionPolicyService
 from src.server.services.simulation_report_service import SimulationReportService
 from src.simulation.simulated_account import SimulatedAccount
 from src.simulation.simulated_rest_manager import SimulatedRestManager
+from src.trading.regimes.market_regime import MarketRegime
+from src.trading.regimes.market_regime_detector import MarketRegimeDetector
 from src.vcs.application.service import VCSService
 
 
@@ -54,11 +60,13 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
             vcs_service: Optional[VCSService] = None,
             policy: Optional[PromotionPolicy] = None,
             market_data_provider: Optional[Any] = None,
+            policy_service: Optional[PromotionPolicyService] = None,
     ) -> None:
         self._db_manager = db_manager
         self._report_service = report_service
         self._vcs_service = vcs_service
         self._policy = policy or PromotionPolicy()
+        self._policy_service = policy_service
         self._market_data_provider = market_data_provider
 
         self._lock = threading.Lock()
@@ -66,6 +74,11 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         self._conclude_events: dict[str, threading.Event] = {}
         self._active_threads: dict[str, threading.Thread] = {}
         self._active_accounts: dict[str, SimulatedAccount] = {}
+
+    def _get_policy(self) -> PromotionPolicy:
+        if self._policy_service is not None:
+            return self._policy_service.get_active_policy()
+        return self._policy
 
     def start_simulated_run(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
             self,
@@ -92,15 +105,32 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         candidate_commit = candidate.get("candidate_commit_hash") or base_commit
         CanonicalConfigService.validate_commit_hash(candidate_commit)
 
-        gate_a = self._policy.evaluate_gate_a(
+        active_policy = self._get_policy()
+        gate_a = active_policy.evaluate_gate_a(
             candidate=candidate,
             experiment=experiment,
             base_commit=candidate_commit,
             run_bindings=experiment.get("run_bindings", []),
         )
+        gate_a_overridden = False
+        bypassed_gate_a_checks: list[str] = []
+        override_reason = (req.override_reason or "").strip()
         if gate_a.decision.value != "PASS":
-            reasons = "; ".join(c.message for c in gate_a.checks if c.status.value != "PASSED")
-            raise ValueError(f"Candidate cannot be promoted to simulation (Gate A failed): {reasons}")
+            failed_checks = [c for c in gate_a.checks if c.status.value != "PASSED"]
+            hard_failures = [
+                c for c in failed_checks if c.name != "prior_backtest_exists"
+            ]
+            if hard_failures or not req.bypass_gate_a:
+                reasons = "; ".join(c.message for c in failed_checks)
+                raise ValueError(
+                    f"Candidate cannot be promoted to simulation (Gate A failed): {reasons}"
+                )
+            if not override_reason:
+                raise ValueError(
+                    "An override_reason is required when bypassing Gate A."
+                )
+            gate_a_overridden = True
+            bypassed_gate_a_checks = [c.name for c in failed_checks]
 
         base_config: dict[str, Any] = {}
         if self._vcs_service and base_commit:
@@ -113,11 +143,28 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         mkt_spec = req.market_data or SimulatedRunMarketDataSpec(ticker_symbol=default_ticker)
         exec_spec = req.execution or SimulatedRunExecutionSpec()
 
-        if mkt_spec.duration_hours <= 0:
-            raise ValueError("Simulation duration_hours must be positive.")
+        if mkt_spec.duration_minutes is not None:
+            if mkt_spec.duration_minutes <= 0:
+                raise ValueError("Simulation duration_minutes must be positive.")
+            effective_minutes = int(mkt_spec.duration_minutes)
+        elif mkt_spec.duration_hours is not None:
+            if mkt_spec.duration_hours <= 0:
+                raise ValueError("Simulation duration_hours must be positive.")
+            effective_minutes = int(mkt_spec.duration_hours) * 60
+        else:
+            effective_minutes = max(
+                1, int(active_policy.default_simulation_duration_minutes)
+            )
+
+        mkt_spec = mkt_spec.model_copy(
+            update={
+                "duration_minutes": effective_minutes,
+                "duration_hours": max(1, (effective_minutes + 59) // 60),
+            }
+        )
 
         now = datetime.now(timezone.utc)
-        planned_end = now + timedelta(hours=mkt_spec.duration_hours)
+        planned_end = now + timedelta(minutes=effective_minutes)
         mkt_spec_dict = mkt_spec.model_dump(mode="json")
         mkt_spec_dict["started_at"] = now.isoformat()
         mkt_spec_dict["planned_end_at"] = planned_end.isoformat()
@@ -205,6 +252,9 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     "experiment_id": req.experiment_id,
                     "candidate_id": req.candidate_id,
                     "baseline_run_id": baseline_run_id,
+                    "gate_a_overridden": gate_a_overridden,
+                    "override_reason": override_reason if gate_a_overridden else None,
+                    "bypassed_checks": bypassed_gate_a_checks,
                 },
             )
 
@@ -458,8 +508,13 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
 
             fee_rate = 0.001 if exec_spec.fee_rate is None else float(exec_spec.fee_rate)
 
-            effective_duration = max(0.1, float(mkt_spec.duration_hours))
-            target_trades = max(6, int(effective_duration * 2))
+            effective_minutes = (
+                float(mkt_spec.duration_minutes)
+                if mkt_spec.duration_minutes is not None
+                else float(mkt_spec.duration_hours or 24) * 60.0
+            )
+            effective_duration_hours = max(0.1, effective_minutes / 60.0)
+            target_trades = max(6, int(effective_duration_hours * 2))
 
             cand_equity_curve: list[float] = [float(exec_spec.initial_balance)]
             base_equity_curve: list[float] = [float(exec_spec.initial_balance)]
@@ -470,7 +525,10 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
 
             base_mkt_price = 50000.0
             step_idx = 0
-            planned_end = datetime.now(timezone.utc) + timedelta(hours=effective_duration)
+            planned_end = datetime.now(timezone.utc) + timedelta(minutes=effective_minutes)
+            regime_detector = MarketRegimeDetector()
+            tick_candles: list[Candle] = []
+            prev_tick_price: Optional[float] = None
 
             diagnostics = {
                 "missed_ticks": 0,
@@ -503,6 +561,15 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     diagnostics["missed_ticks"] = int(diagnostics.get("missed_ticks", 0)) + 1
                     diagnostics["telemetry_available"] = False
 
+                current_regime = self._detect_simulated_regime(
+                    regime_detector=regime_detector,
+                    tick_candles=tick_candles,
+                    tick_price=tick_price,
+                    prev_price=prev_tick_price,
+                    timestamp=datetime.now(timezone.utc).timestamp(),
+                )
+                prev_tick_price = tick_price
+
                 self._execute_simulated_step(
                     step_idx=step_idx,
                     exchange=exchange,
@@ -520,6 +587,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     equity_out=cand_equity_curve,
                     prefix="cand",
                     diagnostics=diagnostics,
+                    active_regime=current_regime,
                 )
 
                 self._execute_simulated_step(
@@ -539,6 +607,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
                     equity_out=base_equity_curve,
                     prefix="base",
                     diagnostics=diagnostics,
+                    active_regime=current_regime,
                 )
 
                 step_idx += 1
@@ -638,6 +707,101 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         return synthetic, False
 
     @staticmethod
+    def _coerce_regime(regime: Optional[MarketRegime | str]) -> Optional[MarketRegime]:
+        if regime is None:
+            return None
+        if isinstance(regime, MarketRegime):
+            return regime
+        try:
+            return MarketRegime(str(regime).strip().upper())
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _detect_simulated_regime(
+            regime_detector: MarketRegimeDetector,
+            tick_candles: list[Candle],
+            tick_price: float,
+            prev_price: Optional[float],
+            timestamp: float,
+    ) -> MarketRegime:
+        open_val = prev_price if prev_price is not None else tick_price
+        open_p = Decimal(str(open_val))
+        close_p = Decimal(str(tick_price))
+        high_p = max(open_p, close_p)
+        low_p = min(open_p, close_p)
+        tick_candles.append(
+            Candle(
+                open=open_p,
+                low=low_p,
+                high=high_p,
+                close=close_p,
+                start_time=timestamp,
+                volume=Decimal("1"),
+            )
+        )
+        if len(tick_candles) > MarketRegimeDetector.DEFAULT_PERIOD:
+            del tick_candles[0]
+        market_data = MarketData(
+            volume=Decimal("1"),
+            high_price=high_p,
+            low_price=low_p,
+            close_price=close_p,
+            timestamp=timestamp,
+        )
+        return regime_detector.detect(tick_candles, market_data).regime
+
+    @staticmethod
+    def _parse_float_weight(raw_value: Any) -> float:
+        if isinstance(raw_value, str):
+            return float(raw_value.replace(",", ".").strip())
+        return float(raw_value)
+
+    @classmethod
+    def _resolve_simulated_strategy_weight(
+            cls,
+            strategy: dict[str, Any],
+            active_regime: Optional[MarketRegime | str],
+    ) -> float:
+        if strategy.get("enabled", True) is False:
+            return 0.0
+
+        base_weight = cls._parse_float_weight(strategy.get("weight", 1.0))
+        if not math.isfinite(base_weight) or base_weight <= 0.0:
+            return 0.0
+
+        resolved_regime = cls._coerce_regime(active_regime)
+        raw_allowed = strategy.get("allowed_regimes")
+        if isinstance(raw_allowed, (list, tuple, set, frozenset)) and raw_allowed:
+            allowed_set = {
+                coerced
+                for item in raw_allowed
+                if (coerced := cls._coerce_regime(item)) is not None
+            }
+            if (
+                not allowed_set
+                or resolved_regime is None
+                or resolved_regime not in allowed_set
+            ):
+                return 0.0
+
+        raw_regime_weights = strategy.get("regime_weights")
+        if (
+            resolved_regime is not None
+            and resolved_regime is not MarketRegime.UNKNOWN
+            and isinstance(raw_regime_weights, dict)
+            and raw_regime_weights
+        ):
+            for key, override_val in raw_regime_weights.items():
+                if cls._coerce_regime(key) is resolved_regime:
+                    override_weight = cls._parse_float_weight(override_val)
+                    if not math.isfinite(override_weight) or override_weight <= 0.0:
+                        return 0.0
+                    return override_weight
+
+        return base_weight
+
+    @staticmethod
     def _execute_simulated_step(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals,too-many-branches,too-many-statements
             step_idx: int,
             exchange: str,
@@ -655,6 +819,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
             equity_out: list[float],
             prefix: str,
             diagnostics: dict[str, Any],
+            active_regime: Optional[MarketRegime | str] = None,
     ) -> None:
         cash = float(account.get_balance(quote_curr))
         crypto = float(account.get_balance(base_curr))
@@ -683,9 +848,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         for s in strategies:
             if not isinstance(s, dict):
                 continue
-            if s.get("enabled", True) is False:
-                continue
-            w = float(s.get("weight", 1.0))
+            w = SimulationOrchestrator._resolve_simulated_strategy_weight(s, active_regime)
             if w <= 0.0:
                 continue
             expr = str(s.get("expression", "")).strip().lower()

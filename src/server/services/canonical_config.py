@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import Enum
 import hashlib
 import json
 import re
@@ -51,19 +52,11 @@ class CanonicalConfigService:
                 for name, weight in weights.items()
             ]
 
-        canonical_strategies = []
-        for s in raw_strategies:
-            if isinstance(s, dict):
-                entry: dict[str, Any] = {
-                    "name": str(s.get("name", "")),
-                    "weight": float(s.get("weight", 1.0)),
-                    "type": str(s.get("type", "EXPRESSION")),
-                }
-                if "expression" in s:
-                    entry["expression"] = str(s["expression"])
-                if "enabled" in s:
-                    entry["enabled"] = bool(s["enabled"])
-                canonical_strategies.append(entry)
+        canonical_strategies = [
+            CanonicalConfigService._canonicalize_strategy(s)
+            for s in raw_strategies
+            if isinstance(s, dict)
+        ]
         sorted_strategies = sorted(canonical_strategies, key=lambda s: s.get("name", ""))
 
         raw_consensus = (
@@ -143,3 +136,64 @@ class CanonicalConfigService:
             return False
         clean = commit_hash.strip()
         return bool(re.match(r"^[0-9a-fA-F]{7,64}$", clean))
+
+    @staticmethod
+    def _normalize_regime_weights(raw_weights: Any) -> Optional[dict[str, float]]:
+        """Normalize regime weight mapping keys and float values deterministically."""
+        if not isinstance(raw_weights, dict) or not raw_weights:
+            return None
+        normalized: dict[str, float] = {}
+        for key, weight_val in raw_weights.items():
+            norm_key = (
+                str(key.value)
+                if isinstance(key, Enum)
+                else str(key).strip().upper()
+            )
+            if not norm_key:
+                continue
+            parsed_val = (
+                float(weight_val.replace(",", ".").strip())
+                if isinstance(weight_val, str)
+                else float(weight_val)
+            )
+            normalized[norm_key] = parsed_val
+        return dict(sorted(normalized.items())) if normalized else None
+
+    @staticmethod
+    def _normalize_allowed_regimes(raw_regimes: Any) -> Optional[list[str]]:
+        """Normalize allowed regime entries into a sorted, deduplicated list."""
+        if not isinstance(raw_regimes, (list, tuple, set, frozenset)) or not raw_regimes:
+            return None
+        normalized: set[str] = set()
+        for item in raw_regimes:
+            norm_item = (
+                str(item.value)
+                if isinstance(item, Enum)
+                else str(item).strip().upper()
+            )
+            if norm_item:
+                normalized.add(norm_item)
+        return sorted(normalized) if normalized else None
+
+    @classmethod
+    def _canonicalize_strategy(cls, raw_strategy: dict[str, Any]) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "name": str(raw_strategy.get("name", "")),
+            "weight": float(raw_strategy.get("weight", 1.0)),
+            "type": str(raw_strategy.get("type", "EXPRESSION")),
+        }
+        if "expression" in raw_strategy:
+            entry["expression"] = str(raw_strategy["expression"])
+        if "enabled" in raw_strategy:
+            entry["enabled"] = bool(raw_strategy["enabled"])
+        regime_weights = cls._normalize_regime_weights(
+            raw_strategy.get("regime_weights")
+        )
+        if regime_weights is not None:
+            entry["regime_weights"] = regime_weights
+        allowed_regimes = cls._normalize_allowed_regimes(
+            raw_strategy.get("allowed_regimes")
+        )
+        if allowed_regimes is not None:
+            entry["allowed_regimes"] = allowed_regimes
+        return entry

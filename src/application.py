@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from queue import Queue
@@ -13,6 +14,7 @@ from api.interfaces.backtest_request import (
     BacktestRequest,
     ExecutionConfiguration,
 )
+from api.interfaces.order import Order
 import src.configuration.providers
 import src.exchange.clients
 import src.trading.protection.guards
@@ -54,6 +56,7 @@ from src.core.interfaces.exchange_rest_service import ExchangeRestService
 from src.core.interfaces.exchange_websocket_service import ExchangeWebSocketService
 from src.core.interfaces.guard import Guard
 from src.database.noop_database_manager import NoopDatabaseManager
+from src.database.repositories.providers.postgres_order_repository import PostgresOrderRepository
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.events.message_event_bus import MessageEventBus
 from src.llm import LlmRuntimeManager, ToolFactory
@@ -386,6 +389,7 @@ class Application(ApplicationLoggingMixin):
             db_manager=self._db_manager,
             activity_tracker=self._activity_tracker,
             retention_manager=self._retention_manager,
+            drift_detector=self._drift_detector,
         )
         self._llm_manager = LlmRuntimeManager(
             llm_config=self._llm_config,
@@ -490,7 +494,13 @@ class Application(ApplicationLoggingMixin):
             backtest_service=backtest_service,
         )
         drift_detector = (
-            BacktestDriftDetector(backtest_service, self._trading_journal, vcs_service=self._vcs)
+            BacktestDriftDetector(
+                backtest_service,
+                self._trading_journal,
+                vcs_service=self._vcs,
+                initial_balance_provider=self._resolve_live_quote_balance,
+                live_order_provider=self._fetch_completed_live_orders,
+            )
             if backtest_service is not None else None
         )
         self._drift_detector = drift_detector
@@ -519,6 +529,30 @@ class Application(ApplicationLoggingMixin):
         )
         self._automation.start()
         self.app_logger.info("Agent automation initialized (%d assets)", len(self._assets))
+
+    def _resolve_live_quote_balance(self, ticker_symbol: str) -> Optional[Decimal]:
+        if self._managers is None or self._managers.account_manager is None:
+            return None
+        asset = next((item for item in self._assets if item.ticker_symbol == ticker_symbol), None)
+        if asset is None or asset.exchange is None:
+            return None
+        try:
+            balance = self._managers.account_manager.get_quote_balance(asset, asset.exchange.value)
+        except Exception as exc:  # pylint: disable=broad-except
+            self.app_logger.debug(
+                f"Could not resolve live quote balance for {ticker_symbol}: {exc}"
+            )
+            return None
+        return balance.available_balance if balance.available_balance > Decimal("0") else None
+
+    def _fetch_completed_live_orders(
+            self, ticker_symbol: str, start: datetime, end: datetime
+    ) -> list[Order]:
+        if self._db_manager is None:
+            return self._trading_journal.entries(ticker_symbol) if self._trading_journal else []
+        with self._db_manager.get_unit_of_work() as uow:
+            repo = uow.get_repository(PostgresOrderRepository)
+            return repo.get_completed_by_ticker_and_executed_range(ticker_symbol, start, end)
 
     def run_backtest(self) -> None:
         """Drive the backtest simulation(s) via a BacktestService."""

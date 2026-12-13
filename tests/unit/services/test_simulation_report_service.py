@@ -101,3 +101,21 @@ class TestSimulationReportService:
         assert saved is not None
         assert saved["report_id"] == report["report_id"]
         assert saved["decision"] == "PASS"
+
+    def test_generate_report_defaults_missing_telemetry_to_unavailable(self):
+        trades = [
+            {"trade_id": str(i), "pnl": 50.0, "strategy_name": "TrendBreakout"}
+            for i in range(1, 7)
+        ]
+        equity_curve = [10000.0, 10050.0, 10100.0, 10150.0, 10200.0, 10250.0, 10300.0]
+
+        report = self.service.generate_and_save_report(
+            run_id="sim_run_test_01",
+            trades=trades,
+            equity_curve=equity_curve,
+            operational_diagnostics={},
+        )
+
+        diag = report["report_payload"]["operational_diagnostics"]
+        assert diag["telemetry_available"] is False
+        assert report["decision"] == "INCONCLUSIVE"

@@ -46,11 +46,46 @@ class GateEvaluationResult(BaseModel):
     evaluated_at: Optional[datetime] = None
 
 
+class PromotionPolicyConfig(BaseModel):
+    """Configurable thresholds and toggles governing promotion gates."""
+
+    policy_id: str = "default"
+    require_prior_backtest: bool = True
+    require_paper_simulation: bool = True
+    default_simulation_duration_minutes: int = Field(default=1440, ge=1, le=10080)
+    min_trades: int = Field(default=5, ge=0)
+    max_drawdown_pct: float = Field(default=15.0, ge=0.0, le=100.0)
+    require_baseline_comparison: bool = True
+    min_return_vs_baseline_pct: float = 0.0
+    require_telemetry: bool = True
+    max_runtime_errors: int = Field(default=0, ge=0)
+    updated_by: Optional[str] = None
+    updated_at: Optional[datetime] = None
+
+
+class UpdatePromotionPolicyRequest(BaseModel):
+    """Payload to update configurable promotion gate settings."""
+
+    require_prior_backtest: Optional[bool] = None
+    require_paper_simulation: Optional[bool] = None
+    default_simulation_duration_minutes: Optional[int] = Field(
+        default=None, ge=1, le=10080
+    )
+    min_trades: Optional[int] = Field(default=None, ge=0)
+    max_drawdown_pct: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    require_baseline_comparison: Optional[bool] = None
+    min_return_vs_baseline_pct: Optional[float] = None
+    require_telemetry: Optional[bool] = None
+    max_runtime_errors: Optional[int] = Field(default=None, ge=0)
+    actor: str = "operator"
+
+
 class SimulatedRunMarketDataSpec(BaseModel):
     ticker_symbol: str
     timeframe: str = "MIN1"
     exchange: str = "SIMULATED"
-    duration_hours: int = 24
+    duration_hours: Optional[int] = None
+    duration_minutes: Optional[int] = None
     started_at: Optional[datetime] = None
     planned_end_at: Optional[datetime] = None
     real_time: bool = True
@@ -69,6 +104,8 @@ class CreateSimulatedRunRequest(BaseModel):
     market_data: Optional[SimulatedRunMarketDataSpec] = None
     execution: Optional[SimulatedRunExecutionSpec] = None
     notes: Optional[str] = None
+    bypass_gate_a: bool = False
+    override_reason: Optional[str] = None
 
 
 class SimulatedRunRecord(BaseModel):
@@ -111,11 +148,13 @@ class PromoteToMainRequest(BaseModel):
     idempotency_key: str
     experiment_id: str
     candidate_id: str
-    report_id: str
-    run_id: str
+    report_id: Optional[str] = None
+    run_id: Optional[str] = None
     approver: str
     approval_notes: Optional[str] = None
     target_ref: str = "refs/heads/main"
+    bypass_gates: list[str] = Field(default_factory=list)
+    override_reason: Optional[str] = None
 
 
 class PromotionRecord(BaseModel):

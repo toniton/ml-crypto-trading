@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
+import math
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -109,18 +110,26 @@ class StrategyConfig(BaseModel):
             return float(value.replace(",", ".").strip())
         return value
 
-
     @field_validator("regime_weights", mode="before")
     @classmethod
     def _parse_regime_weights(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
-        parsed: dict[Any, Any] = {}
+        parsed: dict[MarketRegime, Any] = {}
         for key, weight_val in value.items():
+            regime = (
+                key
+                if isinstance(key, MarketRegime)
+                else MarketRegime(str(key).strip().upper())
+            )
+            if regime in parsed:
+                raise ValueError(
+                    f"Duplicate regime key '{regime.value}' in regime_weights"
+                )
             if isinstance(weight_val, str):
-                parsed[key] = float(weight_val.replace(",", ".").strip())
+                parsed[regime] = float(weight_val.replace(",", ".").strip())
             else:
-                parsed[key] = weight_val
+                parsed[regime] = weight_val
         return parsed
 
     @field_validator("regime_weights")
@@ -131,9 +140,10 @@ class StrategyConfig(BaseModel):
         if value is None:
             return None
         for regime, weight_val in value.items():
-            if weight_val < 0.0 or weight_val > 10.0:
+            if not math.isfinite(weight_val) or weight_val < 0.0 or weight_val > 10.0:
                 raise ValueError(
-                    f"Regime weight for '{regime.value}' must be between 0.0 and 10.0, got {weight_val}"
+                    f"Regime weight for '{regime.value}' must be a finite number "
+                    f"between 0.0 and 10.0, got {weight_val}"
                 )
         return value
 

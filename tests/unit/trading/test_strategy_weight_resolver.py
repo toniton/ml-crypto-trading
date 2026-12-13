@@ -3,6 +3,7 @@ from datetime import datetime, time, timezone
 import pytest
 
 from src.configuration.strategy_config import StrategyConfig, StrategyType
+from src.trading.regimes.market_regime import MarketRegime
 from src.trading.strategies.models.strategy_schedule import (
     StrategySchedule,
     TradingWindow,
@@ -190,3 +191,43 @@ class TestStrategyWeightResolver:
     def test_eod_daily_bar_inactive_on_weekend(self, active_strategy: StrategyConfig):
         eod_saturday = datetime(2026, 10, 17, 23, 59, 59, tzinfo=timezone.utc)
         assert StrategyWeightResolver.resolve_effective_weight(active_strategy, eod_saturday) == 0.0
+
+    def test_zero_base_weight_remains_inactive_with_positive_regime_override(
+            self, active_strategy: StrategyConfig
+    ):
+        active_strategy.weight = 0.0
+        active_strategy.regime_weights = {MarketRegime.TRENDING_UP: 2.0}
+        utc_dt = datetime(2026, 10, 12, 8, 0, 0, tzinfo=timezone.utc)
+
+        assert (
+            StrategyWeightResolver.resolve_effective_weight(
+                active_strategy, utc_dt, regime=MarketRegime.TRENDING_UP
+            )
+            == 0.0
+        )
+        assert StrategyWeightResolver.resolve_weight_with_reason(
+            active_strategy, utc_dt, regime=MarketRegime.TRENDING_UP
+        ) == (0.0, "Non-positive strategy weight")
+
+    def test_positive_base_weight_applies_regime_weight_overrides(
+            self, active_strategy: StrategyConfig
+    ):
+        active_strategy.weight = 0.8
+        active_strategy.regime_weights = {
+            MarketRegime.TRENDING_UP: 2.0,
+            MarketRegime.TRENDING_DOWN: 0.0,
+        }
+        utc_dt = datetime(2026, 10, 12, 8, 0, 0, tzinfo=timezone.utc)
+
+        assert StrategyWeightResolver.resolve_weight_with_reason(
+            active_strategy, utc_dt, regime=MarketRegime.TRENDING_UP
+        ) == (2.0, None)
+        assert StrategyWeightResolver.resolve_weight_with_reason(
+            active_strategy, utc_dt, regime=MarketRegime.TRENDING_DOWN
+        ) == (0.0, "Zero weight for regime TRENDING_DOWN")
+        assert StrategyWeightResolver.resolve_weight_with_reason(
+            active_strategy, utc_dt, regime=MarketRegime.RANGING
+        ) == (0.8, None)
+        assert StrategyWeightResolver.resolve_weight_with_reason(
+            active_strategy, utc_dt, regime=MarketRegime.UNKNOWN
+        ) == (0.8, None)
