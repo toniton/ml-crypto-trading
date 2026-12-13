@@ -14,10 +14,9 @@ class SaveExchangeCredentialRequest(BaseModel):
 
     provider: str = Field(description="Exchange provider identifier (e.g. CCXT_REVOLUTX).")
     api_key: Optional[str] = Field(default=None, description="Exchange API key.")
-    secret_key: Optional[str] = Field(default=None, description="HMAC secret key.")
-    private_key: Optional[str] = Field(
+    secret_key: Optional[str] = Field(
         default=None,
-        description="Ed25519 PEM private key (used by Revolut X).",
+        description="Signing secret (HMAC secret key or Ed25519 PEM private key).",
     )
     extra_config: Optional[dict[str, Any]] = Field(
         default=None,
@@ -50,7 +49,6 @@ def create_exchange_router(
                 provider=req.provider,
                 api_key=req.api_key,
                 secret_key=req.secret_key,
-                private_key=req.private_key,
                 extra_config=req.extra_config,
             )
             return {

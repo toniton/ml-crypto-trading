@@ -1,5 +1,7 @@
+import tempfile
 import unittest
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from pydantic import SecretStr
@@ -158,7 +160,7 @@ class TestCCXTRevolutXRestExecution(unittest.TestCase):
             mock_env.return_value.ccxt_providers.get_provider_credentials.return_value = (
                 RevolutXCredentials(
                     api_key="revx-key",
-                    private_key=SecretStr("PEM_LINE1\\nPEM_LINE2"),
+                    secret_key=SecretStr("PEM_LINE1\\nPEM_LINE2"),
                     region="EEA",
                 )
             )
@@ -169,7 +171,24 @@ class TestCCXTRevolutXRestExecution(unittest.TestCase):
         kwargs = self.mock_ctor.call_args[0][0]
         self.assertEqual(kwargs["apiKey"], "revx-key")
         self.assertEqual(kwargs["privateKey"], "PEM_LINE1\nPEM_LINE2")
+        self.assertNotIn("secret", kwargs)
         self.assertEqual(kwargs["options"]["region"], "EEA")
+
+    def test_revolutx_credentials_resolves_secret_key_path(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            pem_file = Path(tmp_dir) / "revolutx_ed25519.pem"
+            pem_file.write_text(
+                "-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----\n",
+                encoding="utf-8",
+            )
+            creds = RevolutXCredentials(
+                api_key="revx-key",
+                secret_key_path=str(pem_file),
+            )
+            self.assertEqual(
+                creds.resolve_secret_key(),
+                "-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----",
+            )
 
     def test_normalizes_underscore_symbol_and_validates_timeframe(self):
         self.mock_exchange.fetch_ticker.return_value = {
@@ -193,7 +212,7 @@ class TestCCXTRevolutXRestExecution(unittest.TestCase):
             ResolvedExchangeCredentials(
                 provider="CCXT_REVOLUTX",
                 api_key="new-key",
-                private_key="PEM",
+                secret_key="PEM",
                 extra_config={"maker_fee_pct": "0.02", "taker_fee_pct": "0.05"},
                 source="database",
             )

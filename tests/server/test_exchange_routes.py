@@ -84,7 +84,7 @@ class TestExchangeRoutes:
             json={
                 "provider": "CCXT_REVOLUTX",
                 "api_key": "revx-secret-api-key-4321",
-                "private_key": pem,
+                "secret_key": pem,
                 "extra_config": {"region": "EEA"},
             },
         )
@@ -92,6 +92,8 @@ class TestExchangeRoutes:
         body = save_resp.json()
         assert body["status"] == "saved"
         assert body["exchange"]["has_credentials"] is True
+        assert body["exchange"]["has_secret_key"] is True
+        assert "has_private_key" not in body["exchange"]
         assert body["exchange"]["masked_api_key"] == "••••••••4321"
         assert "revx-secret-api-key-4321" not in save_resp.text
         assert "BEGIN PRIVATE KEY" not in save_resp.text
@@ -107,7 +109,7 @@ class TestExchangeRoutes:
             json={
                 "provider": "CCXT_REVOLUTX",
                 "api_key": "abc",
-                "private_key": "invalid-pem",
+                "secret_key": "invalid-pem",
             },
         )
         assert resp.status_code == 400

@@ -67,7 +67,7 @@ class TestExchangeCredentialManager:
             ccxt_providers=CCXTProviderSettings(
                 revolutx=RevolutXCredentials(
                     api_key=revx_key,
-                    private_key=SecretStr(revx_pem) if revx_pem else None,
+                    secret_key=SecretStr(revx_pem) if revx_pem else None,
                     region=revx_region,
                 )
             ),
@@ -107,20 +107,21 @@ class TestExchangeCredentialManager:
         saved_status = manager.save_credential(
             provider="CCXT_REVOLUTX",
             api_key="db-api-key-9876",
-            private_key=db_pem,
+            secret_key=db_pem,
             extra_config={"region": "EEA", "taker_fee_pct": "0.05"},
         )
         assert saved_status["has_credentials"] is True
         assert saved_status["credential_source"] == "database"
         assert saved_status["masked_api_key"] == "••••••••9876"
-        assert saved_status["has_private_key"] is True
+        assert saved_status["has_secret_key"] is True
+        assert "has_private_key" not in saved_status
         rest_service.reload_credentials.assert_called_once()
         ws_service.reload_credentials.assert_called_once()
 
         resolved_db = manager.resolve_credentials("CCXT_REVOLUTX")
         assert resolved_db.source == "database"
         assert resolved_db.api_key == "db-api-key-9876"
-        assert resolved_db.private_key == db_pem.strip()
+        assert resolved_db.secret_key == db_pem.strip()
 
         # Deleting DB credential reverts to .env fallback and triggers hot-reload
         assert manager.delete_credential("CCXT_REVOLUTX") is True
@@ -140,7 +141,7 @@ class TestExchangeCredentialManager:
             manager.save_credential(
                 provider="CCXT_REVOLUTX",
                 api_key="key",
-                private_key="not-a-pem",
+                secret_key="not-a-pem",
             )
 
         rsa_pem = generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
@@ -152,7 +153,7 @@ class TestExchangeCredentialManager:
             manager.save_credential(
                 provider="CCXT_REVOLUTX",
                 api_key="key",
-                private_key=rsa_pem,
+                secret_key=rsa_pem,
             )
 
     def test_test_connection_success_and_sanitized_error(self) -> None:
@@ -166,17 +167,22 @@ class TestExchangeCredentialManager:
         manager.save_credential(
             provider="CCXT_REVOLUTX",
             api_key="secret-revx-api-key",
-            private_key=pem,
+            secret_key=pem,
         )
 
         mock_exchange = MagicMock()
+        mock_ctor = MagicMock(return_value=mock_exchange)
         with patch.dict(
                 ExchangeCredentialManager._CCXT_CLASSES,
-                {"CCXT_REVOLUTX": MagicMock(return_value=mock_exchange)},
+                {"CCXT_REVOLUTX": mock_ctor},
         ):
             ok_res = manager.test_connection("CCXT_REVOLUTX")
             assert ok_res["status"] == "connected"
             assert "latency_ms" in ok_res
+            ctor_config = mock_ctor.call_args[0][0]
+            assert ctor_config["apiKey"] == "secret-revx-api-key"
+            assert ctor_config["privateKey"] == pem.strip()
+            assert "secret" not in ctor_config
             mock_exchange.fetch_balance.assert_called_once()
 
             mock_exchange.fetch_balance.side_effect = RuntimeError(

@@ -15,12 +15,11 @@ class ExchangeCredentialRepository(BaseRepository[ExchangeCredential]):
         raise NotImplementedError()
 
     @abc.abstractmethod
-    def save_credential(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def save_credential(
             self,
             provider: str,
             api_key: Optional[str] = None,
             secret_key: Optional[str] = None,
-            private_key: Optional[str] = None,
             extra_config: Optional[dict[str, Any]] = None,
     ) -> ExchangeCredential:
         raise NotImplementedError()

@@ -14,7 +14,6 @@ class ExchangeCredential(BaseModel):
     provider: str
     api_key: Optional[str] = None
     secret_key: Optional[str] = None
-    private_key: Optional[str] = None
     extra_config: dict[str, Any] = Field(default_factory=dict)
     created_timestamp: Optional[datetime] = None
     last_updated_timestamp: Optional[datetime] = None
@@ -42,6 +41,5 @@ class ResolvedExchangeCredentials:
     provider: str
     api_key: Optional[str] = None
     secret_key: Optional[str] = None
-    private_key: Optional[str] = None
     extra_config: dict[str, Any] = field(default_factory=dict)
     source: Literal["database", "env", "none"] = "none"

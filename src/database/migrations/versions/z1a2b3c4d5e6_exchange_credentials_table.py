@@ -37,7 +37,6 @@ def upgrade() -> None:
         sa.Column("provider", sa.String(length=64), nullable=False),
         sa.Column("api_key", sa.Text(), nullable=True),
         sa.Column("secret_key", sa.Text(), nullable=True),
-        sa.Column("private_key", sa.Text(), nullable=True),
         sa.Column("extra_config", json_type, nullable=False, server_default="{}"),
         sa.Column(
             "created_timestamp",

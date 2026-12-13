@@ -46,13 +46,13 @@ CCXT_PROVIDERS__COINBASE__SECRET_KEY=your_coinbase_secret
 
 # Revolut X (Ed25519)
 CCXT_PROVIDERS__REVOLUTX__API_KEY=your_64_char_api_key
-CCXT_PROVIDERS__REVOLUTX__PRIVATE_KEY_PATH=/path/to/revolutx_ed25519_private.pem
+CCXT_PROVIDERS__REVOLUTX__SECRET_KEY_PATH=/path/to/revolutx_ed25519_private.pem
 CCXT_PROVIDERS__REVOLUTX__REGION=EEA
 ```
 
 #### Encryption Key Management (`CREDENTIAL_ENCRYPTION_KEY`)
 
-Stored secrets (`api_key`, `secret_key`, `private_key`) are encrypted with `CredentialCipher` (Fernet symmetric encryption, prefixed with `enc:v1:`). Keeping `CREDENTIAL_ENCRYPTION_KEY` consistent across restarts and redeploys ensures persisted exchange credentials and historical state remain decryptable and recoverable:
+Stored secrets (`api_key`, `secret_key`) are encrypted with `CredentialCipher` (Fernet symmetric encryption, prefixed with `enc:v1:`). Keeping `CREDENTIAL_ENCRYPTION_KEY` consistent across restarts and redeploys ensures persisted exchange credentials and historical state remain decryptable and recoverable:
 
 - **Local setup**: `scripts/setup.sh`, `scripts/setup.ps1`, and `install.sh` automatically generate a 32-byte URL-safe base64 Fernet key into `.env` on first run and preserve it on subsequent runs.
 - **Cloud deployments (per-`TENANT_USER_ID` secret injection)**: Provision one persistent key per `TENANT_USER_ID` in your cloud secret store (create once, never overwrite on redeploy) and inject it into the container environment as `CREDENTIAL_ENCRYPTION_KEY`. `deploy/cloud-entrypoint.sh` fails fast if `CREDENTIAL_ENCRYPTION_KEY` is missing (unless `ALLOW_UNENCRYPTED_CREDENTIALS=true` is explicitly set for non-production):

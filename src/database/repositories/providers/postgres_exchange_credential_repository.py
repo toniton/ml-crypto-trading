@@ -24,7 +24,6 @@ class PostgresExchangeCredentialRepository(ExchangeCredentialRepository):
             provider=dao.provider,
             api_key=dao.api_key,
             secret_key=dao.secret_key,
-            private_key=dao.private_key,
             extra_config=dict(dao.extra_config or {}),
             created_timestamp=dao.created_timestamp,
             last_updated_timestamp=dao.last_updated_timestamp,
@@ -41,7 +40,6 @@ class PostgresExchangeCredentialRepository(ExchangeCredentialRepository):
             provider=entity.provider,
             api_key=entity.api_key,
             secret_key=entity.secret_key,
-            private_key=entity.private_key,
             extra_config=entity.extra_config,
         )
 
@@ -57,7 +55,6 @@ class PostgresExchangeCredentialRepository(ExchangeCredentialRepository):
             provider=entity_id,
             api_key=entity.api_key,
             secret_key=entity.secret_key,
-            private_key=entity.private_key,
             extra_config=entity.extra_config,
         )
 
@@ -73,12 +70,11 @@ class PostgresExchangeCredentialRepository(ExchangeCredentialRepository):
         )
         return self._dao_to_entity(dao) if dao else None
 
-    def save_credential(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def save_credential(
             self,
             provider: str,
             api_key: Optional[str] = None,
             secret_key: Optional[str] = None,
-            private_key: Optional[str] = None,
             extra_config: Optional[dict[str, Any]] = None,
     ) -> ExchangeCredential:
         normalized = self._normalize_provider(provider)
@@ -94,7 +90,6 @@ class PostgresExchangeCredentialRepository(ExchangeCredentialRepository):
                 provider=normalized,
                 api_key=api_key,
                 secret_key=secret_key,
-                private_key=private_key,
                 extra_config=cleaned_extra,
             )
             self.database_session.add(dao)
@@ -103,8 +98,6 @@ class PostgresExchangeCredentialRepository(ExchangeCredentialRepository):
                 dao.api_key = api_key
             if secret_key is not None:
                 dao.secret_key = secret_key
-            if private_key is not None:
-                dao.private_key = private_key
             if extra_config is not None:
                 dao.extra_config = self._merge_extra_config(
                     dao.extra_config or {}, extra_config

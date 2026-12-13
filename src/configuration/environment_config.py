@@ -22,18 +22,17 @@ class ExchangeCredentials(BaseModel):
 class RevolutXCredentials(ExchangeCredentials):
     """Credentials and optional region setting for Revolut X (Ed25519)."""
 
-    private_key: Optional[SecretStr] = None
-    private_key_path: Optional[str] = None
+    secret_key_path: Optional[str] = None
     region: Optional[str] = None
 
-    def resolve_private_key(self) -> Optional[str]:
+    def resolve_secret_key(self) -> Optional[str]:
         """Return normalized PEM private key from inline secret or PEM file path."""
-        if self.private_key is not None:
-            raw = self.private_key.get_secret_value().strip()
+        if self.secret_key is not None:
+            raw = self.secret_key.get_secret_value().strip()
             if raw:
                 return raw.replace("\\n", "\n")
-        if self.private_key_path:
-            with open(self.private_key_path, "r", encoding="utf-8") as handle:
+        if self.secret_key_path:
+            with open(self.secret_key_path, "r", encoding="utf-8") as handle:
                 raw_file = handle.read().strip()
             return raw_file or None
         return None

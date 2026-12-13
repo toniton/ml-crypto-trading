@@ -23,7 +23,6 @@ class ExchangeCredentialDao(SqlAlchemyDatabaseManager.BaseTableModel):
     provider = Column(String(64), index=True, nullable=False)
     api_key = Column(Text, nullable=True)
     secret_key = Column(Text, nullable=True)
-    private_key = Column(Text, nullable=True)
     extra_config = Column(JSON_TYPE, server_default="{}", nullable=False)
     created_timestamp = Column(
         DateTime(timezone=True),

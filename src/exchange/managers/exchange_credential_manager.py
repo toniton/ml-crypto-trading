@@ -23,6 +23,7 @@ from src.entities.exchange_credential import (
     ProviderSpec,
     ResolvedExchangeCredentials,
 )
+from src.exchange.clients.ccxt.ccxt_config_helper import CCXTClientConfigHelper
 from src.exchange.clients.cryptodotcom.cryptodotcom_rest_builder import (
     CryptoDotComRestBuilder,
 )
@@ -134,6 +135,14 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             self._rest_manager = rest_manager
             self._websocket_manager = websocket_manager
 
+    def _decrypt_secret_key(
+            self, spec: ProviderSpec, encrypted: Optional[str]
+    ) -> Optional[str]:
+        decrypted = self._cipher.decrypt(encrypted)
+        if spec.auth_type == "ed25519":
+            return self._normalize_pem(decrypted)
+        return decrypted
+
     def apply_database_credentials(self) -> None:
         """Push any database-stored credentials to already-registered exchange services."""
         for spec in self._PROVIDER_SPECS:
@@ -143,10 +152,7 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             resolved = ResolvedExchangeCredentials(
                 provider=spec.provider,
                 api_key=self._cipher.decrypt(db_cred.api_key),
-                secret_key=self._cipher.decrypt(db_cred.secret_key),
-                private_key=self._normalize_pem(
-                    self._cipher.decrypt(db_cred.private_key)
-                ),
+                secret_key=self._decrypt_secret_key(spec, db_cred.secret_key),
                 extra_config=dict(db_cred.extra_config or {}),
                 source="database",
             )
@@ -235,25 +241,23 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
 
         api_key = creds.api_key.strip() if creds.api_key else None
         secret_key = creds.secret_key.get_secret_value() if creds.secret_key else None
-        private_key: Optional[str] = None
         extra_config: dict[str, Any] = {}
 
         if isinstance(creds, RevolutXCredentials):
             try:
-                private_key = creds.resolve_private_key()
+                secret_key = creds.resolve_secret_key()
             except OSError as exc:
                 self.app_logger.warning(
-                    "Unable to read Revolut X private key path from env: %s", exc
+                    "Unable to read Revolut X secret key path from env: %s", exc
                 )
             if creds.region:
                 extra_config["region"] = creds.region.strip().upper()
 
-        has_any = bool(api_key or secret_key or private_key or extra_config)
+        has_any = bool(api_key or secret_key or extra_config)
         return ResolvedExchangeCredentials(
             provider=provider_name,
             api_key=api_key,
             secret_key=secret_key,
-            private_key=private_key,
             extra_config=extra_config,
             source="env" if has_any else "none",
         )
@@ -298,13 +302,11 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         db_cred = self._resolve_from_db(spec.provider)
         if db_cred is not None:
             api_key = self._cipher.decrypt(db_cred.api_key)
-            secret_key = self._cipher.decrypt(db_cred.secret_key)
-            private_key = self._normalize_pem(self._cipher.decrypt(db_cred.private_key))
+            secret_key = self._decrypt_secret_key(spec, db_cred.secret_key)
             return ResolvedExchangeCredentials(
                 provider=spec.provider,
                 api_key=api_key,
                 secret_key=secret_key,
-                private_key=private_key,
                 extra_config=dict(db_cred.extra_config or {}),
                 source="database",
             )
@@ -321,10 +323,7 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
     def _build_status_dict(
             self, spec: ProviderSpec, resolved: ResolvedExchangeCredentials
     ) -> dict[str, Any]:
-        if spec.auth_type == "ed25519":
-            has_credentials = bool(resolved.api_key and resolved.private_key)
-        else:
-            has_credentials = bool(resolved.api_key and resolved.secret_key)
+        has_credentials = bool(resolved.api_key and resolved.secret_key)
 
         return {
             "provider": spec.provider,
@@ -338,7 +337,6 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             "credential_source": resolved.source,
             "masked_api_key": self._mask_api_key(resolved.api_key),
             "has_secret_key": bool(resolved.secret_key),
-            "has_private_key": bool(resolved.private_key),
             "extra_config": dict(resolved.extra_config or {}),
         }
 
@@ -360,10 +358,7 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 resolved = ResolvedExchangeCredentials(
                     provider=spec.provider,
                     api_key=self._cipher.decrypt(db_cred.api_key),
-                    secret_key=self._cipher.decrypt(db_cred.secret_key),
-                    private_key=self._normalize_pem(
-                        self._cipher.decrypt(db_cred.private_key)
-                    ),
+                    secret_key=self._decrypt_secret_key(spec, db_cred.secret_key),
                     extra_config=dict(db_cred.extra_config or {}),
                     source="database",
                 )
@@ -372,12 +367,11 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             statuses.append(self._build_status_dict(spec, resolved))
         return statuses
 
-    def save_credential(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def save_credential(
             self,
             provider: str,
             api_key: Optional[str] = None,
             secret_key: Optional[str] = None,
-            private_key: Optional[str] = None,
             extra_config: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Persist encrypted credentials to DB and hot-reload active clients."""
@@ -391,13 +385,8 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         if clean_secret_key == "":
             clean_secret_key = None
 
-        clean_private_key: Optional[str] = None
-        if private_key is not None and private_key.strip() != "":
-            if spec.auth_type != "ed25519":
-                raise ValueError(
-                    f"Provider '{spec.provider}' uses HMAC secrets, not Ed25519 private keys."
-                )
-            clean_private_key = self.validate_ed25519_private_key(private_key)
+        if clean_secret_key is not None and spec.auth_type == "ed25519":
+            clean_secret_key = self.validate_ed25519_private_key(clean_secret_key)
 
         sanitized_extra = self._sanitize_extra_config(spec, extra_config)
 
@@ -408,7 +397,6 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                     provider=spec.provider,
                     api_key=self._cipher.encrypt(clean_api_key),
                     secret_key=self._cipher.encrypt(clean_secret_key),
-                    private_key=self._cipher.encrypt(clean_private_key),
                     extra_config=sanitized_extra,
                 )
 
@@ -527,17 +515,7 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         exchange_class = cls._CCXT_CLASSES.get(provider)
         if exchange_class is None:
             raise ValueError(f"Unsupported CCXT provider '{provider}'.")
-        config: dict[str, Any] = {
-            "apiKey": resolved.api_key,
-            "enableRateLimit": True,
-        }
-        if resolved.secret_key:
-            config["secret"] = resolved.secret_key
-        if resolved.private_key:
-            config["privateKey"] = resolved.private_key
-        region = resolved.extra_config.get("region") if resolved.extra_config else None
-        if region:
-            config["options"] = {"region": region}
+        config = CCXTClientConfigHelper.build_ccxt_config(resolved)
         exchange = exchange_class(config)
         exchange.fetch_balance()
 
@@ -546,7 +524,7 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             message: str, resolved: ResolvedExchangeCredentials
     ) -> str:
         sanitized = message
-        for secret in (resolved.api_key, resolved.secret_key, resolved.private_key):
+        for secret in (resolved.api_key, resolved.secret_key):
             if secret:
                 sanitized = sanitized.replace(secret, "[REDACTED]")
         return sanitized
