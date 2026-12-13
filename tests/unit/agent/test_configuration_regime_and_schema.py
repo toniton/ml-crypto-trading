@@ -969,3 +969,103 @@ class TestReviewCommentFixes:
         assert validated_camel.assets[0].portfolio is not None
         assert validated_camel.assets[0].portfolio.exposure is not None
         assert validated_camel.assets[0].portfolio.exposure.max_per_asset == Decimal("0.15")
+
+    def test_remove_strategy_reconciles_old_value_name_mismatch_and_stale_dict(self) -> None:
+        svc = _make_service()
+        name_only_remove = ConfigurationProposal(
+            summary="remove by matching name-only old_value",
+            changes=[
+                ConfigChange(
+                    path="assets.BTC_USD.strategies.RsiOversoldBuy",
+                    operation="remove",
+                    old_value="RsiOversoldBuy",
+                    new_value=None,
+                    reason="test",
+                )
+            ],
+        )
+        name_validation = svc.validate_proposal(name_only_remove)
+        assert name_validation.valid is True
+        assert not any("rebased" in w for w in name_validation.warnings)
+        patched_name, warnings_name = svc.apply_proposal(name_only_remove)
+        assert not warnings_name
+        assert [s["name"] for s in patched_name["assets"][0]["strategies"]] == ["RsiOverboughtSell"]
+
+        raw_static = _make_raw_config()
+        raw_static["assets"][0]["strategies"].append(
+            {
+                "type": "STATIC",
+                "class_name": HammerAccumulationStrategy.__name__,
+                "action": "BUY",
+                "enabled": True,
+                "weight": 0.5,
+                "schedule": None,
+            }
+        )
+        svc_static = _make_service(raw_static)
+        static_class_name = HammerAccumulationStrategy.__name__
+        static_remove = ConfigurationProposal(
+            summary="remove unnamed static by matching class_name string old_value",
+            changes=[
+                ConfigChange(
+                    path=f"assets.BTC_USD.strategies.{static_class_name}",
+                    operation="remove",
+                    old_value=static_class_name,
+                    new_value=None,
+                    reason="test",
+                )
+            ],
+        )
+        static_validation = svc_static.validate_proposal(static_remove)
+        assert static_validation.valid is True
+        assert not any("rebased" in w for w in static_validation.warnings)
+        patched_static, warnings_static = svc_static.apply_proposal(static_remove)
+        assert not warnings_static
+        assert len(patched_static["assets"][0]["strategies"]) == 2
+
+        for bad_old_value in ("OtherStrategy", {"name": "OtherStrategy"}):
+            mismatch = ConfigurationProposal(
+                summary="remove with mismatched old_value",
+                changes=[
+                    ConfigChange(
+                        path="assets.BTC_USD.strategies.RsiOversoldBuy",
+                        operation="remove",
+                        old_value=bad_old_value,
+                        new_value=None,
+                        reason="test",
+                    )
+                ],
+            )
+            mismatch_validation = svc.validate_proposal(mismatch)
+            assert mismatch_validation.valid is False
+            patched_mismatch, warnings_mismatch = svc.apply_proposal(mismatch)
+            assert warnings_mismatch
+            assert [s["name"] for s in patched_mismatch["assets"][0]["strategies"]] == [
+                "RsiOversoldBuy",
+                "RsiOverboughtSell",
+            ]
+
+        original_entry = dict(_make_raw_config()["assets"][0]["strategies"][0])
+        edited_raw = _make_raw_config()
+        edited_raw["assets"][0]["strategies"][0]["weight"] = 2.0
+        svc_edited = _make_service(edited_raw)
+        stale_remove = ConfigurationProposal(
+            summary="remove strategy edited concurrently",
+            changes=[
+                ConfigChange(
+                    path="assets.BTC_USD.strategies.RsiOversoldBuy",
+                    operation="remove",
+                    old_value=original_entry,
+                    new_value=None,
+                    reason="test",
+                )
+            ],
+        )
+        stale_validation = svc_edited.validate_proposal(stale_remove)
+        assert stale_validation.valid is True
+        assert any("rebased to the current strategy" in w for w in stale_validation.warnings)
+        patched_stale, warnings_stale = svc_edited.apply_proposal(stale_remove)
+        assert any("rebased to the current strategy" in w for w in warnings_stale)
+        assert [s["name"] for s in patched_stale["assets"][0]["strategies"]] == [
+            "RsiOverboughtSell"
+        ]

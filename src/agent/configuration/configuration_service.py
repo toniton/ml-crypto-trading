@@ -381,11 +381,52 @@ class ConfigurationService(AgentLoggingMixin):
             )
         )
 
+    @staticmethod
+    def _reconcile_remove_old_value(
+            current_entry: dict,
+            strategy_name: str,
+            change: ConfigChange,
+            errors: List[str],
+            warnings: List[str],
+    ) -> bool:
+        if change.old_value is None:
+            return True
+        current_key = ConfigurationSchema.strategy_key(current_entry)
+        if isinstance(change.old_value, str):
+            supplied = change.old_value.strip()
+            if supplied != current_key:
+                errors.append(
+                    f"Remove operation path '{change.path}' targets strategy "
+                    f"'{strategy_name}', but old_value is '{supplied}'."
+                )
+                return False
+            return True
+        if isinstance(change.old_value, dict):
+            proposed_key = ConfigurationSchema.strategy_key(change.old_value)
+            if proposed_key and proposed_key != current_key:
+                errors.append(
+                    f"Remove operation path '{change.path}' targets strategy "
+                    f"'{strategy_name}', but old_value targets '{proposed_key}'."
+                )
+                return False
+            if current_entry != change.old_value:
+                warnings.append(
+                    f"Strategy '{change.path}' current configuration differs from the "
+                    "proposed old_value; the removal has been rebased to the current strategy."
+                )
+            return True
+        warnings.append(
+            f"Strategy '{change.path}' current configuration differs from the "
+            "proposed old_value; the removal has been rebased to the current strategy."
+        )
+        return True
+
     def _apply_structural_change(
             self,
             patched_config: dict,
             change: ConfigChange,
             errors: List[str],
+            warnings: List[str],
     ) -> bool:
         asset_symbol, strategy_name = ConfigurationSchema.parse_strategy_path(change.path)
         if asset_symbol is None:
@@ -425,6 +466,16 @@ class ConfigurationService(AgentLoggingMixin):
                     f"got '{change.path}'."
                 )
                 return False
+            asset_entry = ConfigurationSchema.find_asset_entry(patched_config, asset_symbol)
+            current_entry = (
+                ConfigurationSchema.find_asset_strategy_entry(asset_entry, strategy_name)
+                if asset_entry is not None
+                else None
+            )
+            if current_entry is not None and not self._reconcile_remove_old_value(
+                current_entry, strategy_name, change, errors, warnings
+            ):
+                return False
             ok, err = ConfigurationSchema.remove_strategy(patched_config, asset_symbol, strategy_name)
             if not ok:
                 errors.append(err)
@@ -446,7 +497,7 @@ class ConfigurationService(AgentLoggingMixin):
 
         for change in changes:
             if change.operation in ("add", "remove"):
-                if self._apply_structural_change(patched_config, change, errors):
+                if self._apply_structural_change(patched_config, change, errors, warnings):
                     applied_changes.append(change)
                 continue
 
@@ -805,7 +856,7 @@ class ConfigurationService(AgentLoggingMixin):
         for change in proposal.changes:
             if change.operation in ("add", "remove"):
                 structural_errors: List[str] = []
-                self._apply_structural_change(patched_config, change, structural_errors)
+                self._apply_structural_change(patched_config, change, structural_errors, warnings)
                 warnings.extend(structural_errors)
                 continue
             current_value = ConfigurationSchema.get_value(raw_config, change.path)
