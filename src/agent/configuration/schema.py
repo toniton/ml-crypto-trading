@@ -4,6 +4,7 @@ import copy
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field, TypeAdapter
+from pydantic.alias_generators import to_camel
 
 from src.configuration.strategies_config import StrategiesConfig
 from src.configuration.strategy_config import StrategyType
@@ -244,6 +245,15 @@ class ConfigurationSchema:
         return None
 
     @staticmethod
+    def _resolve_dict_key(mapping: dict, key: str) -> Optional[str]:
+        camel_key = to_camel(key)
+        if camel_key != key and camel_key in mapping:
+            return camel_key
+        if key in mapping:
+            return key
+        return None
+
+    @staticmethod
     def _descend_path(root: dict, path_parts: list[str]) -> Any:
         current_value: Any = root
         for part in path_parts:
@@ -252,9 +262,12 @@ class ConfigurationSchema:
                 if current_value is None:
                     return None
                 continue
-            if not isinstance(current_value, dict) or part not in current_value:
+            if not isinstance(current_value, dict):
                 return None
-            current_value = current_value[part]
+            resolved_key = ConfigurationSchema._resolve_dict_key(current_value, part)
+            if resolved_key is None:
+                return None
+            current_value = current_value[resolved_key]
         return current_value
 
     @staticmethod
@@ -281,17 +294,26 @@ class ConfigurationSchema:
                 continue
             if not isinstance(current_value, dict):
                 return False
-            if part not in current_value or current_value[part] is None:
+            resolved_key = ConfigurationSchema._resolve_dict_key(current_value, part)
+            if resolved_key is None or current_value[resolved_key] is None:
                 if not create:
                     return False
+                camel_key = to_camel(part)
+                if camel_key != part:
+                    current_value.pop(camel_key, None)
                 current_value[part] = {}
-            current_value = current_value[part]
+                resolved_key = part
+            current_value = current_value[resolved_key]
 
         last_part = path_parts[-1]
         if not isinstance(current_value, dict):
             return False
-        if not create and last_part not in current_value:
+        resolved_last = ConfigurationSchema._resolve_dict_key(current_value, last_part)
+        if not create and resolved_last is None:
             return False
+        camel_last = to_camel(last_part)
+        if camel_last != last_part:
+            current_value.pop(camel_last, None)
         current_value[last_part] = value
         return True
 

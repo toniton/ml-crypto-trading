@@ -119,6 +119,14 @@ class ConfigurationService(AgentLoggingMixin):
             return "drawdown_guard"
         if ".strategies." in path or path.endswith(".strategies"):
             return "strategies"
+        if path.startswith("health."):
+            return "health"
+        if ".portfolio.exposure." in path:
+            return "portfolio_exposure"
+        if ".portfolio.regime." in path:
+            return "market_regime"
+        if ".portfolio.guard." in path:
+            return "portfolio_guard"
         if path.endswith(".base_ticker_symbol") or path.endswith(".quote_ticker_symbol"):
             return "identity"
         if path.endswith(".separator") or path.endswith(".exchange"):
@@ -129,14 +137,6 @@ class ConfigurationService(AgentLoggingMixin):
             return "identity"
         if path.endswith(".candles_timeframe") or path.endswith(".schedule"):
             return "market_feed"
-        if ".portfolio.exposure." in path:
-            return "portfolio_exposure"
-        if ".portfolio.regime." in path:
-            return "market_regime"
-        if ".portfolio.guard." in path:
-            return "portfolio_guard"
-        if path.startswith("health."):
-            return "health"
         if path.endswith(".min_quantity") or path.endswith(".dynamic_quantity"):
             return "trade_sizing"
         return "other"
@@ -180,7 +180,8 @@ class ConfigurationService(AgentLoggingMixin):
         prefix = f"assets.{target_asset}."
         asset_fields = [
             field for field in fields
-            if field.path.startswith(prefix) and self._is_visible_in_view(field)
+            if (field.path.startswith(prefix) or field.path.startswith("health."))
+            and self._is_visible_in_view(field)
         ]
 
         non_strategy_sections = [

@@ -23,7 +23,7 @@ from src.agent.configuration.prompts import (
     CONFIGURATION_PROPOSAL_PROMPT,
     VALIDATION_ERROR_PROMPT,
 )
-from src.agent.configuration.schema import ConfigurationSchema
+from src.agent.configuration.schema import TRADING_CONFIG_ADAPTER, ConfigurationSchema
 from src.agent.router.models import AgentGoal, AgentIntent, AgentRoute
 from src.configuration.strategy_config import StrategyConfig, StrategyType
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
@@ -801,3 +801,103 @@ class TestReviewCommentFixes:
             assert 'operation="remove"' in prompt_template
             assert "assets.<SYMBOL>.strategies" in prompt_template
             assert "assets.<SYMBOL>.strategies.<NAME>" in prompt_template
+
+    def test_build_configuration_view_includes_health_and_routes_nested_enabled_fields(
+        self,
+    ) -> None:
+        raw = _make_raw_config()
+        raw["health"] = {"enabled": True, "consecutive_failures_for_degraded": 3}
+        raw["assets"][0]["portfolio"] = {
+            "regime": {"enabled": True, "period": 20},
+            "guard": {"enabled": False, "max_daily_loss": 0.05},
+        }
+        svc = _make_service(raw)
+
+        view = svc.build_configuration_view("BTC_USD")
+        sections_by_title = {section.title: section for section in view.sections}
+
+        assert "Health monitoring" in sections_by_title
+        health_section = sections_by_title["Health monitoring"]
+        assert health_section.path == "health"
+        health_paths = {row.path for row in health_section.fields}
+        assert "health.enabled" in health_paths
+
+        identity_paths = {row.path for row in sections_by_title["Asset identity"].fields}
+        assert "health.enabled" not in identity_paths
+        assert "assets.BTC_USD.portfolio.regime.enabled" not in identity_paths
+        assert "assets.BTC_USD.portfolio.guard.enabled" not in identity_paths
+        assert "assets.BTC_USD.portfolio.regime.enabled" in {
+            row.path for row in sections_by_title["Market regime overrides"].fields
+        }
+        assert "assets.BTC_USD.portfolio.guard.enabled" in {
+            row.path for row in sections_by_title["Portfolio guard overrides"].fields
+        }
+
+    def test_camel_case_portfolio_snapshot_reads_patches_and_validates_without_alias_shadowing(
+        self,
+    ) -> None:
+        raw = _make_raw_config()
+        raw["portfolio"] = {
+            "exposure": {"maxTotal": 0.8},
+            "guard": {"maxDailyLoss": 0.05},
+        }
+        raw["assets"][0]["portfolio"] = {
+            "exposure": {"maxPerAsset": 0.30},
+        }
+        svc = _make_service(raw)
+
+        catalog_by_path = {field.path: field.value for field in svc.get_field_catalog()}
+        assert catalog_by_path["portfolio.exposure.max_total"] == 0.8
+        assert catalog_by_path["portfolio.guard.max_daily_loss"] == 0.05
+        assert catalog_by_path["assets.BTC_USD.portfolio.exposure.max_per_asset"] == 0.30
+
+        proposal = ConfigurationProposal(
+            summary="tighten camelCase portfolio caps via snake_case catalog paths",
+            changes=[
+                ConfigChange(
+                    path="portfolio.exposure.max_total",
+                    old_value=0.8,
+                    new_value=0.6,
+                    reason="test",
+                ),
+                ConfigChange(
+                    path="assets.BTC_USD.portfolio.exposure.max_per_asset",
+                    old_value=0.30,
+                    new_value=0.20,
+                    reason="test",
+                ),
+            ],
+        )
+        validation = svc.validate_proposal(proposal)
+        assert validation.valid is True
+
+        patched, warnings = svc.apply_proposal(proposal)
+        assert not warnings
+        assert "maxTotal" not in patched["portfolio"]["exposure"]
+        assert Decimal(str(patched["portfolio"]["exposure"]["max_total"])) == Decimal("0.6")
+        assert "maxPerAsset" not in patched["assets"][0]["portfolio"]["exposure"]
+        assert (
+            Decimal(str(patched["assets"][0]["portfolio"]["exposure"]["max_per_asset"]))
+            == Decimal("0.20")
+        )
+
+        validated = TRADING_CONFIG_ADAPTER.validate_python(patched)
+        assert validated.portfolio.exposure.max_total == Decimal("0.6")
+        assert validated.assets[0].portfolio is not None
+        assert validated.assets[0].portfolio.exposure is not None
+        assert validated.assets[0].portfolio.exposure.max_per_asset == Decimal("0.2")
+
+        invalid = ConfigurationProposal(
+            summary="invalid max_total should fail even when camelCase existed",
+            changes=[
+                ConfigChange(
+                    path="portfolio.exposure.max_total",
+                    old_value=0.8,
+                    new_value=2.0,
+                    reason="test",
+                )
+            ],
+        )
+        invalid_result = svc.validate_proposal(invalid)
+        assert invalid_result.valid is False
+        assert any("portfolio.exposure.max_total" in err for err in invalid_result.errors)
