@@ -27,7 +27,6 @@ class CCXTExchangeRestService(ExchangeRestService, ApplicationLoggingMixin):
         ExchangeProvidersEnum.CCXT_COINBASE,
         ExchangeProvidersEnum.CCXT_BYBIT,
         ExchangeProvidersEnum.CCXT_KUCOIN,
-        ExchangeProvidersEnum.CCXT_REVOLUTX,
     }
 
     _CLASS_MAP: ClassVar[dict[ExchangeProvidersEnum, type]] = {
@@ -36,11 +35,6 @@ class CCXTExchangeRestService(ExchangeRestService, ApplicationLoggingMixin):
         ExchangeProvidersEnum.CCXT_COINBASE: ccxt.coinbase,
         ExchangeProvidersEnum.CCXT_BYBIT: ccxt.bybit,
         ExchangeProvidersEnum.CCXT_KUCOIN: ccxt.kucoin,
-        ExchangeProvidersEnum.CCXT_REVOLUTX: ccxt.revolutx,  # pylint: disable=no-member
-    }
-
-    _VENUE_ORDER_ID_PROVIDERS: ClassVar[set[ExchangeProvidersEnum]] = {
-        ExchangeProvidersEnum.CCXT_REVOLUTX,
     }
 
     def __init__(
@@ -52,7 +46,6 @@ class CCXTExchangeRestService(ExchangeRestService, ApplicationLoggingMixin):
         self._credential_manager = credential_manager
         self._lock = threading.RLock()
         self._extra_config: dict[str, Any] = {}
-        self._client_to_venue_order_id: dict[str, str] = {}
 
         if provider not in self._CLASS_MAP:
             raise ValueError(f"CCXT does not support exchange: {provider}")
@@ -218,15 +211,6 @@ class CCXTExchangeRestService(ExchangeRestService, ApplicationLoggingMixin):
             "taker": trading_fees.get("taker", 0),
         }
 
-    def _record_order_id_mapping(self, order: Any) -> None:
-        if not isinstance(order, dict):
-            return
-        client_id = order.get("clientOrderId")
-        venue_id = order.get("id")
-        if client_id and venue_id:
-            with self._lock:
-                self._client_to_venue_order_id[str(client_id)] = str(venue_id)
-
     def _create_order(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             symbol: str,
@@ -238,7 +222,7 @@ class CCXTExchangeRestService(ExchangeRestService, ApplicationLoggingMixin):
     ) -> dict[str, Any]:
         exchange = self._get_exchange()
         norm = self._normalize_symbol(symbol)
-        response = exchange.create_order(
+        return exchange.create_order(
             symbol=norm,
             type=type,
             side=side,
@@ -246,65 +230,18 @@ class CCXTExchangeRestService(ExchangeRestService, ApplicationLoggingMixin):
             price=price,
             params=params or {},
         )
-        self._record_order_id_mapping(response)
-        if isinstance(params, dict) and params.get("clientOrderId") and isinstance(response, dict):
-            if response.get("id"):
-                with self._lock:
-                    self._client_to_venue_order_id[str(params["clientOrderId"])] = str(
-                        response["id"]
-                    )
-        return response
 
     def _fetch_open_orders(self, symbol: Optional[str] = None) -> list[dict[str, Any]]:
         exchange = self._get_exchange()
         if symbol:
-            orders = exchange.fetch_open_orders(symbol=self._normalize_symbol(symbol))
-        else:
-            orders = exchange.fetch_open_orders()
-        if isinstance(orders, list):
-            for order in orders:
-                self._record_order_id_mapping(order)
-        return orders
-
-    def _resolve_venue_order_id(self, order_id: str) -> str:
-        if self._provider not in self._VENUE_ORDER_ID_PROVIDERS:
-            return order_id
-
-        with self._lock:
-            cached = self._client_to_venue_order_id.get(order_id)
-        if cached:
-            return cached
-
-        exchange = self._get_exchange()
-        for fetcher in (exchange.fetch_open_orders, exchange.fetch_orders):
-            try:
-                orders = fetcher()
-            except Exception as exc:  # pylint: disable=broad-except
-                self.app_logger.debug(
-                    "Venue order lookup failed on %s: %s", self._provider.value, exc
-                )
-                continue
-            if not isinstance(orders, list):
-                continue
-            for order in orders:
-                self._record_order_id_mapping(order)
-                if isinstance(order, dict) and order.get("clientOrderId") == order_id:
-                    resolved_id = order.get("id")
-                    if resolved_id:
-                        return str(resolved_id)
-        return order_id
+            return exchange.fetch_open_orders(symbol=self._normalize_symbol(symbol))
+        return exchange.fetch_open_orders()
 
     def _fetch_order(self, id: str) -> dict[str, Any]:  # pylint: disable=redefined-builtin,invalid-name
-        exchange = self._get_exchange()
-        resolved_id = self._resolve_venue_order_id(id)
-        order = exchange.fetch_order(id=resolved_id)
-        self._record_order_id_mapping(order)
-        return order
+        return self._get_exchange().fetch_order(id=id)
 
     def _cancel_order(self, id: str) -> Any:  # pylint: disable=redefined-builtin,invalid-name
-        exchange = self._get_exchange()
-        resolved_id = self._resolve_venue_order_id(id)
-        return exchange.cancel_order(id=resolved_id)
+        return self._get_exchange().cancel_order(id=id)
 
     def _fetch_instrument_metadata(self, symbol: str) -> dict:
         markets = self._get_exchange().load_markets()

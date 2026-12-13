@@ -44,7 +44,6 @@ class CCXTProviderSettings(BaseModel):
     coinbase: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
     bybit: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
     kucoin: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
-    revolutx: RevolutXCredentials = Field(default_factory=RevolutXCredentials)
 
     model_config = SettingsConfigDict(extra='ignore')
 
@@ -56,7 +55,6 @@ class CCXTProviderSettings(BaseModel):
             "COINBASE": self.coinbase,
             "BYBIT": self.bybit,
             "KUCOIN": self.kucoin,
-            "REVOLUTX": self.revolutx,
         }
         for token, creds in provider_map.items():
             if token in key:
@@ -68,6 +66,7 @@ class EnvironmentConfig(BaseSettings):
     app_env: AppEnvEnum
     database_connection_host: str = Field()
     crypto_dot_com: Optional[ExchangeCredentials] = None
+    revolut_x: Optional[RevolutXCredentials] = None
     credential_encryption_key: Optional[SecretStr] = None
     postgres_user: Optional[str] = None
     postgres_database: Optional[str] = None

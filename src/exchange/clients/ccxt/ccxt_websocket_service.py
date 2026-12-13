@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from typing import Any, Callable, ClassVar, Optional
 
-import ccxt.async_support as ccxt_async
 import ccxt.pro as ccxtpro
 
 from src.core.interfaces.auth_handler import AuthHandler
@@ -27,12 +25,7 @@ from src.logging.application_logging_mixin import ApplicationLoggingMixin
 
 
 class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
-    """Streaming service using CCXT Pro WebSockets or async REST polling fallback."""
-
-    POLL_INTERVAL_TICKER: ClassVar[float] = 2.0
-    POLL_INTERVAL_ORDERS: ClassVar[float] = 5.0
-    POLL_INTERVAL_CANDLES: ClassVar[float] = 15.0
-    POLL_INTERVAL_BALANCE: ClassVar[float] = 15.0
+    """Streaming service delegating live exchange feeds to CCXT Pro."""
 
     _SUPPORTED_PROVIDERS: ClassVar[set[ExchangeProvidersEnum]] = {
         ExchangeProvidersEnum.CCXT_BINANCE,
@@ -40,7 +33,6 @@ class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         ExchangeProvidersEnum.CCXT_COINBASE,
         ExchangeProvidersEnum.CCXT_BYBIT,
         ExchangeProvidersEnum.CCXT_KUCOIN,
-        ExchangeProvidersEnum.CCXT_REVOLUTX,
     }
 
     _CLASS_MAP: ClassVar[dict[ExchangeProvidersEnum, type]] = {
@@ -49,10 +41,6 @@ class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         ExchangeProvidersEnum.CCXT_COINBASE: ccxtpro.coinbase,
         ExchangeProvidersEnum.CCXT_BYBIT: ccxtpro.bybit,
         ExchangeProvidersEnum.CCXT_KUCOIN: ccxtpro.kucoin,
-    }
-
-    _POLLING_CLASS_MAP: ClassVar[dict[ExchangeProvidersEnum, type]] = {
-        ExchangeProvidersEnum.CCXT_REVOLUTX: ccxt_async.revolutx,  # pylint: disable=no-member
     }
 
     def __init__(
@@ -72,7 +60,6 @@ class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         ] = None
         self._is_running: bool = False
         self._override_credentials: Optional[ResolvedExchangeCredentials] = None
-        self._last_order_snapshots: dict[str, tuple[str, Any, Any]] = {}
 
     def get_provider_name(self) -> str:
         return self._provider.value
@@ -133,9 +120,7 @@ class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
     def _instantiate_async_exchange(
             self, credentials: ResolvedExchangeCredentials
     ) -> Any:
-        exchange_class = self._CLASS_MAP.get(self._provider) or self._POLLING_CLASS_MAP.get(
-            self._provider
-        )
+        exchange_class = self._CLASS_MAP.get(self._provider)
         if exchange_class is None:
             raise ValueError(
                 f"CCXT streaming does not support exchange: {self._provider}"
@@ -193,20 +178,7 @@ class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
             return None
         return symbol.replace("_", "/").replace("-", "/")
 
-    def _has_private_credentials(self) -> bool:
-        exchange = self._exchange
-        if exchange is None:
-            return False
-        api_key = exchange.apiKey
-        if self._provider in self._POLLING_CLASS_MAP:
-            return bool(api_key and exchange.privateKey)
-        return bool(api_key and (exchange.secret or exchange.privateKey))
-
     async def _watch_subscription(self, sub: SubscriptionData) -> None:
-        if self._provider in self._POLLING_CLASS_MAP:
-            await self._poll_subscription(sub)
-            return
-
         payload = sub.payload
         sub_type = payload["type"]
         symbol = payload["symbol"]
@@ -248,115 +220,6 @@ class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
                 )
                 self._notify_error(f"{sub_type}_{symbol}", type(exc).__name__)
                 await asyncio.sleep(5)
-
-    async def _poll_subscription(self, sub: SubscriptionData) -> None:
-        payload = sub.payload
-        sub_type = payload["type"]
-        raw_symbol = payload["symbol"]
-        norm_symbol = self._normalize_symbol(raw_symbol)
-        provider_name = self.get_provider_name()
-        last_order_poll_ms = int(time.time() * 1000) - 60_000
-
-        interval = {
-            "ticker": self.POLL_INTERVAL_TICKER,
-            "ohlcv": self.POLL_INTERVAL_CANDLES,
-            "balance": self.POLL_INTERVAL_BALANCE,
-            "orders": self.POLL_INTERVAL_ORDERS,
-        }.get(sub_type, 5.0)
-
-        disconnected = False
-        while self._is_running:
-            try:
-                if sub.visibility == SubscriptionVisibility.PRIVATE and not self._has_private_credentials():
-                    await asyncio.sleep(self.POLL_INTERVAL_BALANCE)
-                    continue
-
-                data, last_order_poll_ms = await self._fetch_poll_payload(
-                    sub_type,
-                    norm_symbol,
-                    payload.get("timeframe"),
-                    last_order_poll_ms,
-                )
-                if disconnected:
-                    disconnected = False
-                    self._notify_reconnect()
-
-                if data and self._callback:
-                    wrapped_data = {
-                        "type": sub_type,
-                        "symbol": raw_symbol,
-                        "data": data,
-                    }
-                    self._callback(provider_name, sub.visibility, wrapped_data)
-
-                await asyncio.sleep(interval)
-            except Exception as exc:  # pylint: disable=broad-except
-                disconnected = True
-                self.app_logger.error(
-                    "CCXT Poll error for %s %s %s: %s",
-                    self._provider.value,
-                    sub_type,
-                    raw_symbol,
-                    exc,
-                )
-                self._notify_error(f"{sub_type}_{raw_symbol}", type(exc).__name__)
-                await asyncio.sleep(5)
-
-    async def _fetch_poll_payload(
-            self,
-            sub_type: str,
-            norm_symbol: Optional[str],
-            timeframe: Optional[str],
-            last_order_poll_ms: int,
-    ) -> tuple[Any, int]:
-        if sub_type == "ticker":
-            return await self._exchange.fetch_ticker(norm_symbol), last_order_poll_ms
-
-        if sub_type == "ohlcv":
-            CCXTClientConfigHelper.validate_timeframe(
-                self._exchange, self._provider, timeframe
-            )
-            data = await self._exchange.fetch_ohlcv(norm_symbol, timeframe, limit=5)
-            return data, last_order_poll_ms
-
-        if sub_type == "balance":
-            return await self._exchange.fetch_balance(), last_order_poll_ms
-
-        if sub_type == "orders":
-            now_ms = int(time.time() * 1000)
-            open_orders = await self._exchange.fetch_open_orders(norm_symbol)
-            hist_orders = await self._exchange.fetch_orders(
-                norm_symbol, since=last_order_poll_ms
-            )
-            merged = self._collect_changed_orders(open_orders, hist_orders)
-            return merged, max(last_order_poll_ms, now_ms - 5_000)
-
-        return None, last_order_poll_ms
-
-    def _collect_changed_orders(
-            self,
-            open_orders: list[dict[str, Any]],
-            hist_orders: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        by_id: dict[str, dict[str, Any]] = {}
-        for order in (open_orders or []) + (hist_orders or []):
-            if not isinstance(order, dict):
-                continue
-            oid = str(order.get("clientOrderId") or order.get("id") or "")
-            if oid:
-                by_id[oid] = order
-
-        changed: list[dict[str, Any]] = []
-        for oid, order in by_id.items():
-            fingerprint = (
-                str(order.get("status")),
-                order.get("filled"),
-                order.get("lastUpdateTimestamp"),
-            )
-            if self._last_order_snapshots.get(oid) != fingerprint:
-                self._last_order_snapshots[oid] = fingerprint
-                changed.append(order)
-        return changed
 
     def _notify_error(self, operation: str, error_type: str) -> None:
         if self._on_error:

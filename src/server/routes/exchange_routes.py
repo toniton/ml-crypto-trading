@@ -12,7 +12,7 @@ from src.exchange.managers.exchange_credential_manager import ExchangeCredential
 class SaveExchangeCredentialRequest(BaseModel):
     """Payload for saving or updating exchange API credentials."""
 
-    provider: str = Field(description="Exchange provider identifier (e.g. CCXT_REVOLUTX).")
+    provider: str = Field(description="Exchange provider identifier (e.g. REVOLUT_X).")
     api_key: Optional[str] = Field(default=None, description="Exchange API key.")
     secret_key: Optional[str] = Field(
         default=None,

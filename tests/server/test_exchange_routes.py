@@ -75,14 +75,14 @@ class TestExchangeRoutes:
         list_resp = client.get("/api/v1/exchanges")
         assert list_resp.status_code == 200
         providers = {item["provider"]: item for item in list_resp.json()["exchanges"]}
-        assert "CCXT_REVOLUTX" in providers
-        assert providers["CCXT_REVOLUTX"]["auth_type"] == "ed25519"
-        assert providers["CCXT_REVOLUTX"]["has_credentials"] is False
+        assert "REVOLUT_X" in providers
+        assert providers["REVOLUT_X"]["auth_type"] == "ed25519"
+        assert providers["REVOLUT_X"]["has_credentials"] is False
 
         save_resp = client.post(
             "/api/v1/exchanges/credentials",
             json={
-                "provider": "CCXT_REVOLUTX",
+                "provider": "REVOLUT_X",
                 "api_key": "revx-secret-api-key-4321",
                 "secret_key": pem,
                 "extra_config": {"region": "EEA"},
@@ -98,7 +98,7 @@ class TestExchangeRoutes:
         assert "revx-secret-api-key-4321" not in save_resp.text
         assert "BEGIN PRIVATE KEY" not in save_resp.text
 
-        del_resp = client.delete("/api/v1/exchanges/credentials/CCXT_REVOLUTX")
+        del_resp = client.delete("/api/v1/exchanges/credentials/REVOLUT_X")
         assert del_resp.status_code == 200
         assert del_resp.json()["deleted"] is True
 
@@ -107,7 +107,7 @@ class TestExchangeRoutes:
         resp = client.post(
             "/api/v1/exchanges/credentials",
             json={
-                "provider": "CCXT_REVOLUTX",
+                "provider": "REVOLUT_X",
                 "api_key": "abc",
                 "secret_key": "invalid-pem",
             },

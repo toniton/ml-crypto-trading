@@ -8,10 +8,7 @@ import ccxt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from src.configuration.environment_config import (
-    EnvironmentConfig,
-    RevolutXCredentials,
-)
+from src.configuration.environment_config import EnvironmentConfig
 from src.configuration.exchanges_config import ExchangesConfig
 from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.exchange_credential_provider import ExchangeCredentialProvider
@@ -27,6 +24,7 @@ from src.exchange.clients.ccxt.ccxt_config_helper import CCXTClientConfigHelper
 from src.exchange.clients.cryptodotcom.cryptodotcom_rest_builder import (
     CryptoDotComRestBuilder,
 )
+from src.exchange.clients.revolutx.revolutx_rest_builder import RevolutXRestBuilder
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.exchange.managers.rest_manager import RestManager
 from src.exchange.managers.websocket_manager import WebSocketManager
@@ -70,7 +68,7 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             auth_type="hmac",
         ),
         ProviderSpec(
-            provider=ExchangeProvidersEnum.CCXT_REVOLUTX.value,
+            provider=ExchangeProvidersEnum.REVOLUT_X.value,
             display_name="Revolut X",
             auth_type="ed25519",
             supports_region=True,
@@ -86,7 +84,6 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         ExchangeProvidersEnum.CCXT_COINBASE.value: ccxt.coinbase,
         ExchangeProvidersEnum.CCXT_BYBIT.value: ccxt.bybit,
         ExchangeProvidersEnum.CCXT_KUCOIN.value: ccxt.kucoin,
-        ExchangeProvidersEnum.CCXT_REVOLUTX.value: ccxt.revolutx,  # pylint: disable=no-member
     }
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -228,6 +225,8 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         env_cfg = self._get_env_config()
         if provider_name == ExchangeProvidersEnum.CRYPTO_DOT_COM.value:
             return self._resolve_crypto_dot_com_from_env(env_cfg)
+        if provider_name == ExchangeProvidersEnum.REVOLUT_X.value:
+            return self._resolve_revolut_x_from_env(env_cfg)
 
         if env_cfg is None:
             return ResolvedExchangeCredentials(provider=provider_name, source="none")
@@ -241,17 +240,42 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
 
         api_key = creds.api_key.strip() if creds.api_key else None
         secret_key = creds.secret_key.get_secret_value() if creds.secret_key else None
-        extra_config: dict[str, Any] = {}
 
-        if isinstance(creds, RevolutXCredentials):
+        has_any = bool(api_key or secret_key)
+        return ResolvedExchangeCredentials(
+            provider=provider_name,
+            api_key=api_key,
+            secret_key=secret_key,
+            extra_config={},
+            source="env" if has_any else "none",
+        )
+
+    def _resolve_revolut_x_from_env(
+            self, env_cfg: Optional[EnvironmentConfig]
+    ) -> ResolvedExchangeCredentials:
+        provider_name = ExchangeProvidersEnum.REVOLUT_X.value
+        revx_cfg = None
+        if env_cfg is not None:
             try:
-                secret_key = creds.resolve_secret_key()
-            except OSError as exc:
-                self.app_logger.warning(
-                    "Unable to read Revolut X secret key path from env: %s", exc
-                )
-            if creds.region:
-                extra_config["region"] = creds.region.strip().upper()
+                revx_cfg = env_cfg.revolut_x
+            except AttributeError:
+                revx_cfg = None
+
+        if revx_cfg is None:
+            revx_cfg = ExchangesConfig().revolut_x
+
+        api_key = revx_cfg.api_key.strip() if revx_cfg.api_key else None
+        secret_key: Optional[str] = None
+        try:
+            secret_key = revx_cfg.resolve_secret_key()
+        except OSError as exc:
+            self.app_logger.warning(
+                "Unable to read Revolut X secret key path from env: %s", exc
+            )
+
+        extra_config: dict[str, Any] = {}
+        if revx_cfg.region:
+            extra_config["region"] = revx_cfg.region.strip().upper()
 
         has_any = bool(api_key or secret_key or extra_config)
         return ResolvedExchangeCredentials(
@@ -476,6 +500,8 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         try:
             if spec.provider == ExchangeProvidersEnum.CRYPTO_DOT_COM.value:
                 self._test_crypto_dot_com_connection(resolved)
+            elif spec.provider == ExchangeProvidersEnum.REVOLUT_X.value:
+                self._test_revolut_x_connection(resolved)
             else:
                 self._test_ccxt_connection(spec.provider, resolved)
             latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
@@ -507,6 +533,19 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             resolved.secret_key or "",
         )
         RequestHelper.execute_request(builder.build_request(base_url))
+
+    @staticmethod
+    def _test_revolut_x_connection(
+            resolved: ResolvedExchangeCredentials,
+    ) -> None:
+        base_url = ExchangesConfig().revolut_x.rest_endpoint or "https://revx.revolut.com/api"
+        clean_base = base_url.rstrip("/")
+        builder = RevolutXRestBuilder().account_balance().sign(
+            resolved.api_key or "",
+            resolved.secret_key or "",
+            clean_base,
+        )
+        RequestHelper.execute_request(builder.build_request(clean_base))
 
     @classmethod
     def _test_ccxt_connection(

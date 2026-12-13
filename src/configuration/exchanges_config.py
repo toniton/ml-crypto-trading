@@ -6,11 +6,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict, YamlConfigSettin
 
 from src.configuration.helpers.yaml_config_settings_source import CustomYamlConfigSettingsSource
 from src.configuration.providers.cryptodotcom_config import CryptoDotComConfig
+from src.configuration.providers.revolutx_config import RevolutXConfig
 
 
 class ExchangesConfig(BaseSettings):
     crypto_dot_com: CryptoDotComConfig = CryptoDotComConfig(
         secret_key=None, api_key=None, rest_endpoint=None, websocket_endpoint=None
+    )
+    revolut_x: RevolutXConfig = RevolutXConfig(
+        rest_endpoint="https://revx.revolut.com/api",
+        websocket_endpoint="wss://revx.revolut.com/api/ws/1.0",
     )
 
     _yaml_file: Optional[str | tuple[str, str]] = "src/configuration/exchanges.yaml"

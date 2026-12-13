@@ -11,7 +11,6 @@ from sqlalchemy.orm import sessionmaker
 
 from src.configuration.environment_config import (
     AppEnvEnum,
-    CCXTProviderSettings,
     EnvironmentConfig,
     RevolutXCredentials,
 )
@@ -64,12 +63,10 @@ class TestExchangeCredentialManager:
         return EnvironmentConfig(
             app_env=AppEnvEnum.STAGING,
             database_connection_host="localhost",
-            ccxt_providers=CCXTProviderSettings(
-                revolutx=RevolutXCredentials(
-                    api_key=revx_key,
-                    secret_key=SecretStr(revx_pem) if revx_pem else None,
-                    region=revx_region,
-                )
+            revolut_x=RevolutXCredentials(
+                api_key=revx_key,
+                secret_key=SecretStr(revx_pem) if revx_pem else None,
+                region=revx_region,
             ),
         )
 
@@ -98,14 +95,14 @@ class TestExchangeCredentialManager:
         )
 
         # Fallback to .env before DB write
-        resolved_env = manager.resolve_credentials(ExchangeProvidersEnum.CCXT_REVOLUTX)
+        resolved_env = manager.resolve_credentials(ExchangeProvidersEnum.REVOLUT_X)
         assert resolved_env.source == "env"
         assert resolved_env.api_key == "env-api-key-1111"
         assert resolved_env.extra_config == {"region": "UK"}
 
         # Save to DB overrides .env and triggers hot-reload
         saved_status = manager.save_credential(
-            provider="CCXT_REVOLUTX",
+            provider="REVOLUT_X",
             api_key="db-api-key-9876",
             secret_key=db_pem,
             extra_config={"region": "EEA", "taker_fee_pct": "0.05"},
@@ -118,14 +115,14 @@ class TestExchangeCredentialManager:
         rest_service.reload_credentials.assert_called_once()
         ws_service.reload_credentials.assert_called_once()
 
-        resolved_db = manager.resolve_credentials("CCXT_REVOLUTX")
+        resolved_db = manager.resolve_credentials("REVOLUT_X")
         assert resolved_db.source == "database"
         assert resolved_db.api_key == "db-api-key-9876"
         assert resolved_db.secret_key == db_pem.strip()
 
         # Deleting DB credential reverts to .env fallback and triggers hot-reload
-        assert manager.delete_credential("CCXT_REVOLUTX") is True
-        assert manager.resolve_credentials("CCXT_REVOLUTX").source == "env"
+        assert manager.delete_credential("REVOLUT_X") is True
+        assert manager.resolve_credentials("REVOLUT_X").source == "env"
         assert rest_service.reload_credentials.call_count == 2
         assert ws_service.reload_credentials.call_count == 2
 
@@ -139,7 +136,7 @@ class TestExchangeCredentialManager:
 
         with pytest.raises(ValueError, match="Invalid private key PEM"):
             manager.save_credential(
-                provider="CCXT_REVOLUTX",
+                provider="REVOLUT_X",
                 api_key="key",
                 secret_key="not-a-pem",
             )
@@ -151,7 +148,7 @@ class TestExchangeCredentialManager:
         ).decode("utf-8")
         with pytest.raises(ValueError, match="must be an Ed25519 key"):
             manager.save_credential(
-                provider="CCXT_REVOLUTX",
+                provider="REVOLUT_X",
                 api_key="key",
                 secret_key=rsa_pem,
             )
@@ -165,30 +162,28 @@ class TestExchangeCredentialManager:
             cipher=CredentialCipher(None),
         )
         manager.save_credential(
-            provider="CCXT_REVOLUTX",
+            provider="REVOLUT_X",
             api_key="secret-revx-api-key",
             secret_key=pem,
         )
 
-        mock_exchange = MagicMock()
-        mock_ctor = MagicMock(return_value=mock_exchange)
-        with patch.dict(
-                ExchangeCredentialManager._CCXT_CLASSES,
-                {"CCXT_REVOLUTX": mock_ctor},
-        ):
-            ok_res = manager.test_connection("CCXT_REVOLUTX")
+        with patch(
+                "src.exchange.managers.exchange_credential_manager.RequestHelper.execute_request",
+                return_value=[],
+        ) as mock_exec:
+            ok_res = manager.test_connection("REVOLUT_X")
             assert ok_res["status"] == "connected"
             assert "latency_ms" in ok_res
-            ctor_config = mock_ctor.call_args[0][0]
-            assert ctor_config["apiKey"] == "secret-revx-api-key"
-            assert ctor_config["privateKey"] == pem.strip()
-            assert "secret" not in ctor_config
-            mock_exchange.fetch_balance.assert_called_once()
+            sent_request = mock_exec.call_args[0][0]
+            headers_lower = {k.lower(): v for k, v in sent_request.header_items()}
+            assert sent_request.full_url.endswith("/1.0/balances")
+            assert headers_lower["x-revx-api-key"] == "secret-revx-api-key"
+            assert "x-revx-signature" in headers_lower
 
-            mock_exchange.fetch_balance.side_effect = RuntimeError(
+            mock_exec.side_effect = RuntimeError(
                 "Auth failed for secret-revx-api-key"
             )
-            err_res = manager.test_connection("CCXT_REVOLUTX")
+            err_res = manager.test_connection("REVOLUT_X")
             assert err_res["status"] == "error"
             assert "secret-revx-api-key" not in err_res["message"]
             assert "[REDACTED]" in err_res["message"]

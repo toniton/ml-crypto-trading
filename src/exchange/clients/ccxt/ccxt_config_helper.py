@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-from typing import Any, ClassVar, Optional
+from typing import Any, Optional
 
-from src.configuration.environment_config import (
-    EnvironmentConfig,
-    RevolutXCredentials,
-)
+from src.configuration.environment_config import EnvironmentConfig
 from src.core.interfaces.exchange_credential_provider import ExchangeCredentialProvider
 from src.entities.exchange_credential import ResolvedExchangeCredentials
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
@@ -14,10 +11,6 @@ from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 class CCXTClientConfigHelper:
     """Shared credential resolution, config building, and symbol helpers for CCXT."""
 
-    _PRIVATE_KEY_PROVIDERS: ClassVar[frozenset[str]] = frozenset(
-        {ExchangeProvidersEnum.CCXT_REVOLUTX.value}
-    )
-
     @staticmethod
     def resolve_credentials(
             provider: ExchangeProvidersEnum,
@@ -25,6 +18,7 @@ class CCXTClientConfigHelper:
             logger: Optional[Any] = None,
     ) -> ResolvedExchangeCredentials:
         """Resolve runtime credentials from credential manager or EnvironmentConfig."""
+        del logger
         if credential_manager is not None:
             return credential_manager.resolve_credentials(provider)
 
@@ -36,51 +30,27 @@ class CCXTClientConfigHelper:
         secret_key: Optional[str] = (
             creds.secret_key.get_secret_value() if creds.secret_key else None
         )
-        extra_config: dict[str, Any] = {}
-        if isinstance(creds, RevolutXCredentials):
-            try:
-                secret_key = creds.resolve_secret_key()
-            except OSError as exc:
-                if logger is not None:
-                    logger.warning(
-                        "Unable to read Revolut X secret key file: %s", exc
-                    )
-            if creds.region:
-                extra_config["region"] = creds.region.strip().upper()
 
         return ResolvedExchangeCredentials(
             provider=provider.value,
             api_key=creds.api_key,
             secret_key=secret_key,
-            extra_config=extra_config,
+            extra_config={},
             source="env",
         )
 
-    @classmethod
+    @staticmethod
     def build_ccxt_config(
-            cls,
             credentials: ResolvedExchangeCredentials,
             default_options: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Build CCXT constructor configuration dictionary from resolved credentials."""
         options: dict[str, Any] = dict(default_options or {})
-        region = (
-            credentials.extra_config.get("region")
-            if credentials.extra_config
-            else None
-        )
-        if region:
-            options["region"] = region
-
         ccxt_config: dict[str, Any] = {
             "apiKey": credentials.api_key,
+            "secret": credentials.secret_key,
             "enableRateLimit": True,
         }
-        if credentials.provider.strip().upper() in cls._PRIVATE_KEY_PROVIDERS:
-            if credentials.secret_key:
-                ccxt_config["privateKey"] = credentials.secret_key.replace("\\n", "\n")
-        else:
-            ccxt_config["secret"] = credentials.secret_key
         if options:
             ccxt_config["options"] = options
         return ccxt_config

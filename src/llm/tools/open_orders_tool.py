@@ -14,7 +14,7 @@ class OpenOrdersInput(BaseModel):
         default=None,
         description=(
             "Optional exchange/provider name (e.g., 'CRYPTO_DOT_COM', 'CCXT_BINANCE', "
-            "'CCXT_REVOLUTX'). Omit to query all configured exchanges for open orders."
+            "'REVOLUT_X'). Omit to query all configured exchanges for open orders."
         )
     )
     ticker_symbol: str = Field(

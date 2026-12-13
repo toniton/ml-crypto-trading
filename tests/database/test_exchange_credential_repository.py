@@ -23,20 +23,20 @@ class TestExchangeCredentialRepository:
         repo = PostgresExchangeCredentialRepository(database_session=session)
 
         created = repo.save_credential(
-            provider="ccxt_revolutx",
+            provider="revolut_x",
             api_key="revx-key-1",
             secret_key="pem-1",
             extra_config={"region": "EEA"},
         )
         session.commit()
 
-        assert created.provider == "CCXT_REVOLUTX"
+        assert created.provider == "REVOLUT_X"
         assert created.api_key == "revx-key-1"
         assert created.secret_key == "pem-1"
         assert created.extra_config == {"region": "EEA"}
 
         updated = repo.save_credential(
-            provider="CCXT_REVOLUTX",
+            provider="REVOLUT_X",
             extra_config={"region": "UK", "taker_fee_pct": "0.05"},
         )
         session.commit()
@@ -50,20 +50,20 @@ class TestExchangeCredentialRepository:
         repo = PostgresExchangeCredentialRepository(database_session=session)
 
         with TenantContext.scope("tenant-a"):
-            repo.save_credential(provider="CCXT_REVOLUTX", api_key="key-a", secret_key="pem-a")
+            repo.save_credential(provider="REVOLUT_X", api_key="key-a", secret_key="pem-a")
             session.commit()
 
         with TenantContext.scope("tenant-b"):
-            assert repo.get_by_provider("CCXT_REVOLUTX") is None
-            repo.save_credential(provider="CCXT_REVOLUTX", api_key="key-b", secret_key="pem-b")
+            assert repo.get_by_provider("REVOLUT_X") is None
+            repo.save_credential(provider="REVOLUT_X", api_key="key-b", secret_key="pem-b")
             session.commit()
-            assert repo.get_by_provider("CCXT_REVOLUTX").api_key == "key-b"
+            assert repo.get_by_provider("REVOLUT_X").api_key == "key-b"
 
         with TenantContext.scope("tenant-a"):
-            assert repo.get_by_provider("CCXT_REVOLUTX").api_key == "key-a"
-            assert repo.delete_by_provider("CCXT_REVOLUTX") is True
+            assert repo.get_by_provider("REVOLUT_X").api_key == "key-a"
+            assert repo.delete_by_provider("REVOLUT_X") is True
             session.commit()
-            assert repo.get_by_provider("CCXT_REVOLUTX") is None
+            assert repo.get_by_provider("REVOLUT_X") is None
 
         with TenantContext.scope("tenant-b"):
-            assert repo.get_by_provider("CCXT_REVOLUTX").api_key == "key-b"
+            assert repo.get_by_provider("REVOLUT_X").api_key == "key-b"

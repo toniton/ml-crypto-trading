@@ -102,16 +102,16 @@ class TestCCXTRevolutXMappers:
             "fee": None,
             "average": None,
         }
-        order = CCXTOrderMapper("CCXT_REVOLUTX").map(source)
+        order = CCXTOrderMapper("CCXT_BINANCE").map(source)
         assert order.uuid == "client-uuid-1"
-        assert order.provider_name == "CCXT_REVOLUTX"
+        assert order.provider_name == "CCXT_BINANCE"
         assert order.price == Decimal("0")
         assert order.quantity == "0"
         assert order.created_time == 0.0
         assert order.status == OrderStatus.PENDING
         assert order.trade_action == TradeAction.BUY
 
-    def test_instrument_metadata_and_fees_mappers_for_revolutx(self) -> None:
+    def test_instrument_metadata_and_fees_mappers_for_ccxt(self) -> None:
         market = {
             "symbol": "BTC/USD",
             "precision": {"amount": 1e-07, "price": 0.01},
@@ -123,7 +123,7 @@ class TestCCXTRevolutXMappers:
             "maker": 0.0,
             "taker": 0.0009,
         }
-        meta = CCXTInstrumentMetadataMapper("CCXT_REVOLUTX").map(market)
+        meta = CCXTInstrumentMetadataMapper("CCXT_BINANCE").map(market)
         assert meta is not None
         assert meta.symbol == "BTC_USD"
         assert meta.quantity_precision == 7

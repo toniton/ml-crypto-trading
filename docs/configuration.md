@@ -27,7 +27,7 @@ These properties control the fundamental behavior of the bot, runtime modes, and
 
 ### Exchange & CCXT Credentials
 
-Exchange API credentials are primarily configured in the UI (**Settings -> Exchanges**), encrypted at rest in PostgreSQL (`exchange_credentials`, tenant-scoped by `user_id` with Row-Level Security), and hot-reloaded at runtime without restarting the bot. Supported providers include `CRYPTO_DOT_COM`, `CCXT_BINANCE`, `CCXT_KRAKEN`, `CCXT_COINBASE`, `CCXT_BYBIT`, `CCXT_KUCOIN`, and `CCXT_REVOLUTX` (Ed25519 PEM authentication).
+Exchange API credentials are primarily configured in the UI (**Settings -> Exchanges**), encrypted at rest in PostgreSQL (`exchange_credentials`, tenant-scoped by `user_id` with Row-Level Security), and hot-reloaded at runtime without restarting the bot. Supported providers include `CRYPTO_DOT_COM`, `REVOLUT_X` (native Ed25519 PEM authentication), `CCXT_BINANCE`, `CCXT_KRAKEN`, `CCXT_COINBASE`, `CCXT_BYBIT`, and `CCXT_KUCOIN`. For `REVOLUT_X`, live `tickers` stream over `wss://revx.revolut.com/api/ws/1.0` when the API key includes the `ws.md.read` scope (falling back automatically to REST polling when unauthenticated or lacking `ws.md.read`), while candles, balances, and order updates use native REST polling.
 
 Environment variables with nested delimiters (`__`) serve as an optional fallback when no database record exists for a provider:
 
@@ -44,10 +44,10 @@ CCXT_PROVIDERS__KRAKEN__SECRET_KEY=your_kraken_secret
 CCXT_PROVIDERS__COINBASE__API_KEY=your_coinbase_key
 CCXT_PROVIDERS__COINBASE__SECRET_KEY=your_coinbase_secret
 
-# Revolut X (Ed25519)
-CCXT_PROVIDERS__REVOLUTX__API_KEY=your_64_char_api_key
-CCXT_PROVIDERS__REVOLUTX__SECRET_KEY_PATH=/path/to/revolutx_ed25519_private.pem
-CCXT_PROVIDERS__REVOLUTX__REGION=EEA
+# Revolut X (Native Ed25519)
+REVOLUT_X__API_KEY=your_64_char_api_key
+REVOLUT_X__SECRET_KEY_PATH=/path/to/revolutx_ed25519_private.pem
+REVOLUT_X__REGION=EEA
 ```
 
 #### Encryption Key Management (`CREDENTIAL_ENCRYPTION_KEY`)
