@@ -394,8 +394,18 @@ class ConfigurationService(AgentLoggingMixin):
                 errors.append(f"Add operation on '{change.path}' requires a strategy object dict as new_value.")
                 return False
             payload = dict(change.new_value)
-            if strategy_name and "name" not in payload:
-                payload["name"] = strategy_name
+            if strategy_name:
+                raw_name = payload.get("name")
+                if raw_name is None or (isinstance(raw_name, str) and not raw_name.strip()):
+                    payload["name"] = strategy_name
+                elif not isinstance(raw_name, str) or raw_name.strip() != strategy_name:
+                    errors.append(
+                        f"Add operation path '{change.path}' targets strategy '{strategy_name}', "
+                        f"but new_value.name is '{raw_name}'."
+                    )
+                    return False
+                else:
+                    payload["name"] = strategy_name
             ok, err = ConfigurationSchema.add_strategy(patched_config, asset_symbol, payload)
             if not ok:
                 errors.append(err)
@@ -532,6 +542,22 @@ class ConfigurationService(AgentLoggingMixin):
     def _normalize_change_values(validated_config: TradingConfig, changes: List[ConfigChange]) -> None:
         normalized_config = TRADING_CONFIG_ADAPTER.dump_python(validated_config, mode="json")
         for change in changes:
+            if change.operation == "remove":
+                continue
+            if change.operation == "add":
+                asset_symbol, path_strategy_name = ConfigurationSchema.parse_strategy_path(change.path)
+                payload_name = change.new_value.get("name") if isinstance(change.new_value, dict) else None
+                target_name = path_strategy_name or (
+                    payload_name.strip() if isinstance(payload_name, str) and payload_name.strip() else None
+                )
+                if asset_symbol and target_name:
+                    normalized_strategy = ConfigurationSchema.get_value(
+                        normalized_config,
+                        f"assets.{asset_symbol}.strategies.{target_name}",
+                    )
+                    if isinstance(normalized_strategy, dict):
+                        change.new_value = normalized_strategy
+                continue
             normalized_value = ConfigurationSchema.get_value(normalized_config, change.path)
             if normalized_value is not None:
                 change.new_value = normalized_value

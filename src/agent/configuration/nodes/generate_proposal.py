@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.llm_adapter import ChatTurn, LlmAdapter
 from src.agent.configuration.backtest_regime_service import (
     BacktestRegimePerformanceService,
@@ -13,6 +14,7 @@ from src.agent.configuration.prompts import CONFIGURATION_PROPOSAL_PROMPT, VALID
 from src.agent.configuration.state import ConfigurationAgentState
 from src.agent.router.models import AgentGoal
 from src.agent.runtime.system_context import format_machine_snapshot
+from src.vcs.application.service import VCSService
 
 
 class GenerateProposalNode:
@@ -30,10 +32,12 @@ class GenerateProposalNode:
             llm: LlmAdapter,
             configuration_service: ConfigurationService,
             regime_performance_service: Optional[BacktestRegimePerformanceService] = None,
+            db_manager: Optional[DatabaseManager] = None,
     ):
         self._llm = llm
         self._configuration_service = configuration_service
         self._regime_performance_service = regime_performance_service
+        self._db_manager = db_manager
         self._grounding_builder = ProposalGroundingBuilder()
 
     def __call__(self, state: ConfigurationAgentState) -> dict:
@@ -43,9 +47,13 @@ class GenerateProposalNode:
         previous: ConfigurationProposal | None = state.get("proposal")
         validation: ValidationResult | None = state.get("validation")
 
+        db_manager = self._db_manager
+        if db_manager is None and isinstance(self._configuration_service.vcs, VCSService):
+            db_manager = self._configuration_service.vcs.db_manager
+
         grounding_context = self._grounding_builder.build_grounding_context(
             strategy_registry=self._configuration_service.get_strategy_registry(),
-            db_manager=None,
+            db_manager=db_manager,
             ticker_symbol=goal.target_asset,
         )
         grounding_section = f"\n\n{grounding_context}" if grounding_context else ""

@@ -16,8 +16,11 @@ from api.interfaces.trade import Trade
 from api.interfaces.trade_action import TradeAction
 from api.interfaces.trading_context import TradingContext
 from src.agent.configuration.configuration_service import ConfigurationService
+from src.agent.configuration.graph import ConfigurationGraph
 from src.agent.configuration.grounding import ProposalGroundingBuilder
+from src.agent.configuration.nodes.generate_proposal import GenerateProposalNode
 from src.agent.configuration.schema import ConfigurationSchema
+from src.agent.router.models import AgentGoal, AgentIntent, AgentRoute
 from src.configuration.strategy_config import StrategyConfig, StrategyType
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.proposals.optimizer_proposal_builder import OptimizerProposalBuilder
@@ -28,7 +31,9 @@ from src.trading.regimes.market_regime import MarketRegime
 from src.trading.strategies.strategy_registry import StrategyRegistry
 from src.trading.strategies.strategy_resolver import StrategyResolver
 from src.trading.strategies.strategy_weight_resolver import StrategyWeightResolver
+from src.vcs.application.service import VCSService
 from src.vcs.domain.diff import ConfigChange, ConfigurationProposal
+from tests.unit.agent.fakes import FakeLlmAdapter
 
 
 def _make_raw_config() -> dict:
@@ -440,3 +445,206 @@ class TestGroundingAndOptimizerRegimes:
             trades=trades,
         )
         assert evidence.sample_size.regimes_covered == ["RANGING", "TRENDING_UP"]
+
+
+class TestReviewFixesRoundTripAndGroundingWiring:
+    def test_collection_level_add_validates_and_applies_preserving_strategy_dict(self) -> None:
+        svc = _make_service()
+        proposal = ConfigurationProposal(
+            summary="Add predefined TrendFollowingBuy at collection path",
+            changes=[
+                ConfigChange(
+                    path="assets.BTC_USD.strategies",
+                    operation="add",
+                    old_value=None,
+                    new_value={
+                        "name": "TrendFollowingBuy",
+                        "type": "DYNAMIC",
+                        "action": "BUY",
+                        "expression": "sma(20) > sma(50)",
+                        "weight": "1,5",
+                    },
+                    reason="Add trend strategy",
+                )
+            ],
+        )
+
+        validation = svc.validate_proposal(proposal)
+        assert validation.valid is True
+        assert isinstance(proposal.changes[0].new_value, dict)
+        assert proposal.changes[0].new_value["name"] == "TrendFollowingBuy"
+        assert proposal.changes[0].new_value["weight"] == 1.5
+
+        patched, warnings = svc.apply_proposal(proposal)
+        assert not warnings
+        names = [entry["name"] for entry in patched["assets"][0]["strategies"]]
+        assert "TrendFollowingBuy" in names
+
+    def test_add_rejects_conflicting_path_and_payload_strategy_name(self) -> None:
+        svc = _make_service()
+        mismatched = ConfigurationProposal(
+            summary="Mismatched strategy name",
+            changes=[
+                ConfigChange(
+                    path="assets.BTC_USD.strategies.StrategyA",
+                    operation="add",
+                    old_value=None,
+                    new_value={
+                        "name": "StrategyB",
+                        "type": "DYNAMIC",
+                        "action": "BUY",
+                        "expression": "close > sma(20)",
+                    },
+                    reason="Test mismatch",
+                )
+            ],
+        )
+        validation = svc.validate_proposal(mismatched)
+        assert validation.valid is False
+        assert any("StrategyA" in err and "StrategyB" in err for err in validation.errors)
+
+        for payload in (
+            {
+                "name": "StrategyA",
+                "type": "DYNAMIC",
+                "action": "BUY",
+                "expression": "close > sma(20)",
+            },
+            {
+                "type": "DYNAMIC",
+                "action": "BUY",
+                "expression": "close > sma(20)",
+            },
+        ):
+            valid_proposal = ConfigurationProposal(
+                summary="Consistent strategy add",
+                changes=[
+                    ConfigChange(
+                        path="assets.BTC_USD.strategies.StrategyA",
+                        operation="add",
+                        old_value=None,
+                        new_value=payload,
+                        reason="Valid add",
+                    )
+                ],
+            )
+            res = svc.validate_proposal(valid_proposal)
+            assert res.valid is True
+            patched, warnings = svc.apply_proposal(valid_proposal)
+            assert not warnings
+            assert any(s["name"] == "StrategyA" for s in patched["assets"][0]["strategies"])
+
+    def test_vcs_diff_strategy_add_remove_round_trips_through_proposal_service(self) -> None:
+        base_cfg = _make_raw_config()
+        target_cfg = _make_raw_config()
+        target_cfg["assets"][0]["strategies"] = [
+            s for s in target_cfg["assets"][0]["strategies"] if s["name"] != "RsiOversoldBuy"
+        ]
+        target_cfg["assets"][0]["strategies"].append(
+            {
+                "name": "TrendFollowingBuy",
+                "type": "DYNAMIC",
+                "action": "BUY",
+                "expression": "sma(20) > sma(50)",
+                "enabled": True,
+                "weight": 1.0,
+            }
+        )
+
+        diff = VCSService.compute_config_diff(base_cfg, target_cfg)
+        by_path = {change.path: change for change in diff}
+        assert by_path["assets.BTC_USD.strategies.TrendFollowingBuy"].operation == "add"
+        assert by_path["assets.BTC_USD.strategies.RsiOversoldBuy"].operation == "remove"
+
+        svc = _make_service(raw_config=base_cfg)
+        proposal = ConfigurationProposal(summary="Sync strategies via VCS diff", changes=diff)
+        validation = svc.validate_proposal(proposal)
+        assert validation.valid is True
+
+        patched, warnings = svc.apply_proposal(proposal)
+        assert not warnings
+        resulting_names = {s["name"] for s in patched["assets"][0]["strategies"]}
+        expected_names = {s["name"] for s in target_cfg["assets"][0]["strategies"]}
+        assert resulting_names == expected_names
+
+    @staticmethod
+    def _mock_db_with_trades() -> MagicMock:
+        trades = [
+            Trade.create(
+                ticker_symbol="BTC_USD",
+                entry_order_uuid=f"ge-{i}",
+                exit_order_uuid=f"gx-{i}",
+                quantity=Decimal("0.1"),
+                entry_price=Decimal("100"),
+                exit_price=Decimal("112"),
+                entry_fee=Decimal("0"),
+                exit_fee=Decimal("0"),
+                entry_timestamp=1700000000.0 + i * 3600,
+                exit_timestamp=1700001800.0 + i * 3600,
+                entry_regime="TRENDING_UP",
+                entry_strategy_attributions={"RsiOversoldBuy": 1.0},
+            )
+            for i in range(3)
+        ]
+        trade_repo = MagicMock()
+        trade_repo.get_by_exit_range.return_value = trades
+        uow = MagicMock()
+        uow.get_repository.return_value = trade_repo
+        db_manager = MagicMock()
+        db_manager.get_unit_of_work.return_value.__enter__.return_value = uow
+        return db_manager
+
+    def test_generate_proposal_node_threads_explicit_and_vcs_db_manager(self) -> None:
+        db_manager = self._mock_db_with_trades()
+        svc_without_vcs_db = _make_service()
+        llm_explicit = FakeLlmAdapter([ConfigurationProposal(summary="s", changes=[])])
+        node_explicit = GenerateProposalNode(
+            llm_explicit, svc_without_vcs_db, db_manager=db_manager
+        )
+        route = AgentRoute(
+            intent=AgentIntent.CONFIGURATION,
+            goal=AgentGoal(objective="tune regime weights", target_asset="BTC_USD"),
+        )
+        node_explicit({"user_prompt": "x", "request": route, "catalog_context": "cat", "proposal_attempts": 0})
+        prompt_explicit = llm_explicit.structured_calls[0][1]
+        assert "HISTORICAL REGIME ATTRIBUTION (BTC_USD" in prompt_explicit
+        assert "STRATEGY PERFORMANCE BY REGIME:" in prompt_explicit
+
+        vcs_with_db = MagicMock(spec=VCSService)
+        vcs_with_db.db_manager = db_manager
+        vcs_with_db.checkout.return_value = _make_raw_config()
+        svc_with_vcs_db = ConfigurationService(vcs=vcs_with_db)
+        llm_fallback = FakeLlmAdapter([ConfigurationProposal(summary="s", changes=[])])
+        node_fallback = GenerateProposalNode(llm_fallback, svc_with_vcs_db)
+        node_fallback({"user_prompt": "x", "request": route, "catalog_context": "cat", "proposal_attempts": 0})
+        prompt_fallback = llm_fallback.structured_calls[0][1]
+        assert "HISTORICAL REGIME ATTRIBUTION (BTC_USD" in prompt_fallback
+        assert "STRATEGY PERFORMANCE BY REGIME:" in prompt_fallback
+
+    def test_configuration_graph_forwards_db_manager_to_generate_proposal_node(self) -> None:
+        db_manager = self._mock_db_with_trades()
+        svc = _make_service()
+        llm = FakeLlmAdapter(
+            [
+                ConfigurationProposal(
+                    summary="adjust buy consensus",
+                    changes=[
+                        ConfigChange(
+                            path="assets.BTC_USD.consensus.buy",
+                            old_value=0.5,
+                            new_value=0.6,
+                            reason="test",
+                        )
+                    ],
+                )
+            ]
+        )
+        graph = ConfigurationGraph(llm, svc, db_manager=db_manager).build()
+        route = AgentRoute(
+            intent=AgentIntent.CONFIGURATION,
+            goal=AgentGoal(objective="tune buy consensus", target_asset="BTC_USD"),
+        )
+        graph.invoke({"user_prompt": "x", "request": route})
+        prompt = llm.structured_calls[0][1]
+        assert "HISTORICAL REGIME ATTRIBUTION (BTC_USD" in prompt
+        assert "STRATEGY PERFORMANCE BY REGIME:" in prompt

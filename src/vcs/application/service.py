@@ -213,6 +213,7 @@ class VCSService(ApplicationLoggingMixin):
                                 changes.append(
                                     ConfigChange(
                                         path=f"assets.{sym}.strategies.{sname}",
+                                        operation="remove",
                                         old_value=strats_a[sname],
                                         new_value=None,
                                         reason="Strategy removed",
@@ -222,6 +223,7 @@ class VCSService(ApplicationLoggingMixin):
                                 changes.append(
                                     ConfigChange(
                                         path=f"assets.{sym}.strategies.{sname}",
+                                        operation="add",
                                         old_value=None,
                                         new_value=strats_b[sname],
                                         reason="Strategy added",
