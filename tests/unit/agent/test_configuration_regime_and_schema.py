@@ -901,3 +901,71 @@ class TestReviewCommentFixes:
         invalid_result = svc.validate_proposal(invalid)
         assert invalid_result.valid is False
         assert any("portfolio.exposure.max_total" in err for err in invalid_result.errors)
+
+    def test_vcs_diff_and_proposals_with_camel_case_portfolio_paths_round_trip(self) -> None:
+        base_raw = _make_raw_config()
+        base_raw["portfolio"] = {
+            "exposure": {"maxTotal": 0.8},
+        }
+        base_raw["assets"][0]["portfolio"] = {
+            "exposure": {"maxPerAsset": 0.30},
+        }
+        target_raw = _make_raw_config()
+        target_raw["portfolio"] = {
+            "exposure": {"maxTotal": 0.65},
+        }
+        target_raw["assets"][0]["portfolio"] = {
+            "exposure": {"maxPerAsset": 0.20},
+        }
+
+        diff_changes = VCSService.compute_config_diff(base_raw, target_raw)
+        diff_paths = {ch.path for ch in diff_changes}
+        assert diff_paths == {
+            "portfolio.exposure.max_total",
+            "assets.BTC_USD.portfolio.exposure.max_per_asset",
+        }
+
+        svc = _make_service(base_raw)
+        diff_proposal = ConfigurationProposal(summary="Apply camelCase diff", changes=diff_changes)
+        diff_validation = svc.validate_proposal(diff_proposal)
+        assert diff_validation.valid is True
+        patched_diff, warnings_diff = svc.apply_proposal(diff_proposal)
+        assert not warnings_diff
+        validated_diff = TRADING_CONFIG_ADAPTER.validate_python(patched_diff)
+        assert validated_diff.portfolio.exposure.max_total == Decimal("0.65")
+        assert validated_diff.assets[0].portfolio is not None
+        assert validated_diff.assets[0].portfolio.exposure is not None
+        assert validated_diff.assets[0].portfolio.exposure.max_per_asset == Decimal("0.2")
+
+        camel_proposal = ConfigurationProposal(
+            summary="Propose via camelCase paths",
+            changes=[
+                ConfigChange(
+                    path="portfolio.exposure.maxTotal",
+                    old_value=0.8,
+                    new_value=0.55,
+                    reason="test",
+                ),
+                ConfigChange(
+                    path="assets.BTC_USD.portfolio.exposure.maxPerAsset",
+                    old_value=0.30,
+                    new_value=0.15,
+                    reason="test",
+                ),
+            ],
+        )
+        camel_validation = svc.validate_proposal(camel_proposal)
+        assert camel_validation.valid is True
+        assert [ch.path for ch in camel_proposal.changes] == [
+            "portfolio.exposure.max_total",
+            "assets.BTC_USD.portfolio.exposure.max_per_asset",
+        ]
+        patched_camel, warnings_camel = svc.apply_proposal(camel_proposal)
+        assert not warnings_camel
+        assert "maxTotal" not in patched_camel["portfolio"]["exposure"]
+        assert "maxPerAsset" not in patched_camel["assets"][0]["portfolio"]["exposure"]
+        validated_camel = TRADING_CONFIG_ADAPTER.validate_python(patched_camel)
+        assert validated_camel.portfolio.exposure.max_total == Decimal("0.55")
+        assert validated_camel.assets[0].portfolio is not None
+        assert validated_camel.assets[0].portfolio.exposure is not None
+        assert validated_camel.assets[0].portfolio.exposure.max_per_asset == Decimal("0.15")

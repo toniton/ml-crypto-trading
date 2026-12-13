@@ -251,3 +251,72 @@ def test_vcs_diff_unnamed_static_strategy_uses_class_name_key(mock_db_manager):
 
     assert paths["assets.BTC_USD.strategies.HammerAccumulationStrategy"].operation == "add"
     assert paths["assets.BTC_USD.strategies.SellProfitTakingStrategy"].operation == "remove"
+
+
+def test_vcs_diff_normalizes_camel_case_portfolio_keys_to_snake_case(mock_db_manager):
+    vcs = VCSService(mock_db_manager)
+
+    config_camel_v1 = {
+        "portfolio": {
+            "exposure": {"maxTotal": 0.8},
+            "guard": {"maxDailyLoss": 0.05},
+        },
+        "assets": [
+            {
+                "base_ticker_symbol": "BTC",
+                "quote_ticker_symbol": "USD",
+                "portfolio": {
+                    "exposure": {"maxPerAsset": 0.30},
+                },
+            }
+        ],
+    }
+
+    config_camel_v2 = {
+        "portfolio": {
+            "exposure": {"maxTotal": 0.65},
+            "guard": {"maxDailyLoss": 0.05},
+        },
+        "assets": [
+            {
+                "base_ticker_symbol": "BTC",
+                "quote_ticker_symbol": "USD",
+                "portfolio": {
+                    "exposure": {"maxPerAsset": 0.25},
+                },
+            }
+        ],
+    }
+
+    config_snake_equivalent = {
+        "portfolio": {
+            "exposure": {"max_total": 0.8},
+            "guard": {"max_daily_loss": 0.05},
+        },
+        "assets": [
+            {
+                "base_ticker_symbol": "BTC",
+                "quote_ticker_symbol": "USD",
+                "portfolio": {
+                    "exposure": {"max_per_asset": 0.30},
+                },
+            }
+        ],
+    }
+
+    c1 = vcs.commit(config_camel_v1, author="test", message="camel v1", ref="HEAD")
+    c2 = vcs.commit(config_camel_v2, author="test", message="camel v2", ref="HEAD")
+    diff = vcs.diff(c1.hash, c2.hash)
+    paths = {ch.path: ch for ch in diff}
+
+    assert "portfolio.exposure.max_total" in paths
+    assert paths["portfolio.exposure.max_total"].old_value == 0.8
+    assert paths["portfolio.exposure.max_total"].new_value == 0.65
+    assert "portfolio.exposure.maxTotal" not in paths
+
+    assert "assets.BTC_USD.portfolio.exposure.max_per_asset" in paths
+    assert paths["assets.BTC_USD.portfolio.exposure.max_per_asset"].old_value == 0.30
+    assert paths["assets.BTC_USD.portfolio.exposure.max_per_asset"].new_value == 0.25
+    assert "assets.BTC_USD.portfolio.exposure.maxPerAsset" not in paths
+
+    assert vcs.compute_config_diff(config_camel_v1, config_snake_equivalent) == []

@@ -450,13 +450,16 @@ class ConfigurationService(AgentLoggingMixin):
                     applied_changes.append(change)
                 continue
 
-            field = catalog_by_path.get(change.path)
-            if field is None:
+            resolved_path = ConfigurationSchema.resolve_catalog_path(change.path, catalog_by_path)
+            if resolved_path is None:
                 errors.append(f"Unknown configuration path: {change.path}")
                 continue
+            field = catalog_by_path[resolved_path]
             if not field.mutable:
                 errors.append(f"Field '{change.path}' is locked and cannot be changed.")
                 continue
+            if resolved_path != change.path:
+                change.path = resolved_path
 
             current_value = ConfigurationSchema.get_value(raw_config, change.path)
             self._reconcile_old_value(

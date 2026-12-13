@@ -4,7 +4,7 @@ import copy
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field, TypeAdapter
-from pydantic.alias_generators import to_camel
+from pydantic.alias_generators import to_camel, to_snake
 
 from src.configuration.strategies_config import StrategiesConfig
 from src.configuration.strategy_config import StrategyType
@@ -251,7 +251,36 @@ class ConfigurationSchema:
             return camel_key
         if key in mapping:
             return key
+        snake_key = to_snake(key)
+        if snake_key != key and to_camel(snake_key) == key and snake_key in mapping:
+            return snake_key
         return None
+
+    @staticmethod
+    def resolve_catalog_path(path: str, catalog_by_path: dict[str, ConfigField]) -> Optional[str]:
+        if path in catalog_by_path:
+            return path
+        parts = path.split(".")
+        normalized_parts: list[str] = []
+        changed = False
+        for idx, part in enumerate(parts):
+            is_asset_symbol = idx == 1 and parts[0] == "assets"
+            is_strategy_key = (
+                idx == 3 and len(parts) > 3 and parts[0] == "assets" and parts[2] == "strategies"
+            )
+            if is_asset_symbol or is_strategy_key:
+                normalized_parts.append(part)
+                continue
+            snake = to_snake(part)
+            if snake != part and to_camel(snake) == part:
+                normalized_parts.append(snake)
+                changed = True
+            else:
+                normalized_parts.append(part)
+        if not changed:
+            return None
+        candidate = ".".join(normalized_parts)
+        return candidate if candidate in catalog_by_path else None
 
     @staticmethod
     def _descend_path(root: dict, path_parts: list[str]) -> Any:
@@ -311,10 +340,16 @@ class ConfigurationSchema:
         resolved_last = ConfigurationSchema._resolve_dict_key(current_value, last_part)
         if not create and resolved_last is None:
             return False
-        camel_last = to_camel(last_part)
-        if camel_last != last_part:
+        snake_last = to_snake(last_part)
+        target_key = (
+            snake_last
+            if snake_last != last_part and to_camel(snake_last) == last_part
+            else last_part
+        )
+        camel_last = to_camel(target_key)
+        if camel_last != target_key:
             current_value.pop(camel_last, None)
-        current_value[last_part] = value
+        current_value[target_key] = value
         return True
 
     @staticmethod
