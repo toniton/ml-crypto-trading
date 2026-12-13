@@ -19,6 +19,10 @@ from src.agent.configuration.configuration_service import ConfigurationService
 from src.agent.configuration.graph import ConfigurationGraph
 from src.agent.configuration.grounding import ProposalGroundingBuilder
 from src.agent.configuration.nodes.generate_proposal import GenerateProposalNode
+from src.agent.configuration.prompts import (
+    CONFIGURATION_PROPOSAL_PROMPT,
+    VALIDATION_ERROR_PROMPT,
+)
 from src.agent.configuration.schema import ConfigurationSchema
 from src.agent.router.models import AgentGoal, AgentIntent, AgentRoute
 from src.configuration.strategy_config import StrategyConfig, StrategyType
@@ -27,6 +31,9 @@ from src.proposals.optimizer_proposal_builder import OptimizerProposalBuilder
 from src.trading.analytics.strategy_optimizer import StrategyOptimizer
 from src.trading.consensus.consensus_factor import ConsensusFactor
 from src.trading.consensus.consensus_manager import ConsensusManager
+from src.trading.consensus.strategies.hammer_accumulation_strategy import (
+    HammerAccumulationStrategy,
+)
 from src.trading.regimes.market_regime import MarketRegime
 from src.trading.strategies.strategy_registry import StrategyRegistry
 from src.trading.strategies.strategy_resolver import StrategyResolver
@@ -178,10 +185,8 @@ class TestRegimeWeightResolutionAndConsensus:
         manager.register_strategy(by_name["TrendBuy"])
 
         market_data = MarketData(
-            ticker_symbol="BTC_USD",
             bid_price=Decimal("100"),
             ask_price=Decimal("101"),
-            last_trade_price=Decimal("100.5"),
             high_price=Decimal("102"),
             low_price=Decimal("98"),
             close_price=Decimal("100.5"),
@@ -427,7 +432,13 @@ class TestGroundingAndOptimizerRegimes:
 
         asset_cfg = {
             "strategies": [
-                {"name": "TrendBuy", "weight": 1.0, "type": "DYNAMIC", "action": "BUY"},
+                {
+                    "name": "TrendBuy",
+                    "weight": 1.0,
+                    "type": "DYNAMIC",
+                    "action": "BUY",
+                    "allowed_regimes": ["TRENDING_UP", "RANGING"],
+                },
             ]
         }
         # Pass train_ratio=1.0 via _build_regime_changes directly and via OptimizerProposalBuilder
@@ -648,3 +659,145 @@ class TestReviewFixesRoundTripAndGroundingWiring:
         prompt = llm.structured_calls[0][1]
         assert "HISTORICAL REGIME ATTRIBUTION (BTC_USD" in prompt
         assert "STRATEGY PERFORMANCE BY REGIME:" in prompt
+
+
+class TestReviewCommentFixes:
+    def test_strategy_card_and_noop_warning_coerce_decimal_comma_weights(self) -> None:
+        raw = _make_raw_config()
+        raw["assets"][0]["strategies"][0]["weight"] = "1,5"
+        raw["assets"][0]["strategies"][0]["regime_weights"] = {"trending_down": "0,4"}
+        svc = _make_service(raw)
+
+        view = svc.build_configuration_view("BTC_USD")
+        buy_card = next(card for card in view.strategies if card.name == "RsiOversoldBuy")
+        assert buy_card.weight == 1.5
+        assert buy_card.regime_weights == {"TRENDING_DOWN": 0.4}
+
+        proposal = ConfigurationProposal(
+            summary="raise buy consensus",
+            changes=[
+                ConfigChange(
+                    path="assets.BTC_USD.consensus.buy",
+                    old_value=0.5,
+                    new_value=0.6,
+                    reason="test",
+                )
+            ],
+        )
+        result = svc.validate_proposal(proposal)
+        assert result.valid is True
+        assert not result.errors
+
+    def test_add_unnamed_static_strategy_normalizes_and_removes_by_class_name(self) -> None:
+        class_name = HammerAccumulationStrategy.__name__
+        svc = _make_service()
+
+        add_proposal = ConfigurationProposal(
+            summary="add unnamed static strategy",
+            changes=[
+                ConfigChange(
+                    path="assets.BTC_USD.strategies",
+                    operation="add",
+                    old_value=None,
+                    new_value={
+                        "type": "STATIC",
+                        "class_name": class_name,
+                        "action": "BUY",
+                        "enabled": True,
+                        "weight": "0,5",
+                    },
+                    reason="add static strategy",
+                )
+            ],
+        )
+        add_validation = svc.validate_proposal(add_proposal)
+        assert add_validation.valid is True
+        assert add_proposal.changes[0].new_value["class_name"] == class_name
+        assert add_proposal.changes[0].new_value["weight"] == 0.5
+
+        patched, _ = svc.apply_proposal(add_proposal)
+        svc_after_add = _make_service(patched)
+        remove_proposal = ConfigurationProposal(
+            summary="remove unnamed static strategy by class name",
+            changes=[
+                ConfigChange(
+                    path=f"assets.BTC_USD.strategies.{class_name}",
+                    operation="remove",
+                    old_value=patched["assets"][0]["strategies"][-1],
+                    new_value=None,
+                    reason="remove static strategy",
+                )
+            ],
+        )
+        remove_validation = svc_after_add.validate_proposal(remove_proposal)
+        assert remove_validation.valid is True
+        reverted, _ = svc_after_add.apply_proposal(remove_proposal)
+        assert len(reverted["assets"][0]["strategies"]) == 2
+
+    def test_validate_resolved_strategies_skips_disabled_asset_and_disabled_strategy(
+        self,
+    ) -> None:
+        raw = _make_raw_config()
+        raw["assets"].append(
+            {
+                "base_ticker_symbol": "ETH",
+                "quote_ticker_symbol": "USD",
+                "quote_decimals": 2,
+                "enabled": False,
+                "exchange": "BINANCE_DOT_COM",
+                "candles_timeframe": "15m",
+                "candles_history_length": 200,
+                "consensus": {"buy": 0.5, "sell": 0.5, "cooldown_seconds": 60, "factors": None},
+                "portfolio": None,
+                "strategies": [
+                    {
+                        "name": "DisabledAssetBrokenStatic",
+                        "type": "STATIC",
+                        "class_name": "NonExistentStrategyClass",
+                        "action": "BUY",
+                        "enabled": True,
+                        "weight": 1.0,
+                        "schedule": None,
+                    }
+                ],
+            }
+        )
+        raw["assets"][0]["strategies"].append(
+            {
+                "name": "DisabledBrokenStatic",
+                "type": "STATIC",
+                "class_name": "NonExistentStrategyClass",
+                "action": "BUY",
+                "enabled": False,
+                "weight": 1.0,
+                "schedule": None,
+            }
+        )
+        svc = _make_service(raw)
+        proposal = ConfigurationProposal(
+            summary="update consensus thresholds on enabled and disabled assets",
+            changes=[
+                ConfigChange(
+                    path="assets.BTC_USD.consensus.buy",
+                    old_value=0.5,
+                    new_value=0.6,
+                    reason="test",
+                ),
+                ConfigChange(
+                    path="assets.ETH_USD.consensus.buy",
+                    old_value=0.5,
+                    new_value=0.6,
+                    reason="test",
+                ),
+            ],
+        )
+        result = svc.validate_proposal(proposal)
+        assert result.valid is True
+        assert not result.errors
+
+    def test_prompts_document_structural_add_and_remove_operations(self) -> None:
+        for prompt_template in (CONFIGURATION_PROPOSAL_PROMPT, VALIDATION_ERROR_PROMPT):
+            assert 'operation="add"' in prompt_template
+            assert 'operation="remove"' in prompt_template
+            assert "assets.<SYMBOL>.strategies" in prompt_template
+            assert "assets.<SYMBOL>.strategies.<NAME>" in prompt_template

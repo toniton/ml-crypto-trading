@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from src.core.expressions.catalog import ExpressionCatalog
+from src.core.expressions.schema import ExpressionValueType
 from src.core.interfaces.database_manager import DatabaseManager
 from src.database.repositories.providers.postgres_trade_repository import PostgresTradeRepository
 from src.logging.agent_logging_mixin import AgentLoggingMixin
@@ -46,7 +47,7 @@ class ProposalGroundingBuilder(AgentLoggingMixin):
     @staticmethod
     def render_expression_catalog() -> str:
         func_sigs = [f.signature for f in ExpressionCatalog.FUNCTIONS]
-        var_names = [f"{v.name} ({v.type.value})" for v in ExpressionCatalog.VARIABLES]
+        var_names = [f"{v.name} ({ExpressionValueType(v.type).value})" for v in ExpressionCatalog.VARIABLES]
         regimes = ", ".join(regime.value for regime in MarketRegime)
         return (
             "AVAILABLE EXPRESSION SYNTAX (for DYNAMIC strategies and dynamic_quantity):\n"

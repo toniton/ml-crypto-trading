@@ -196,12 +196,12 @@ class VCSService(ApplicationLoggingMixin):
                         continue
                     if field == "strategies":
                         strats_a = {
-                            s.get("name", str(i)): s
+                            (s.get("name") or s.get("class_name") or str(i)): s
                             for i, s in enumerate(fa or [])
                             if isinstance(s, dict)
                         }
                         strats_b = {
-                            s.get("name", str(i)): s
+                            (s.get("name") or s.get("class_name") or str(i)): s
                             for i, s in enumerate(fb or [])
                             if isinstance(s, dict)
                         }

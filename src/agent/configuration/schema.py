@@ -214,9 +214,19 @@ class ConfigurationSchema:
         return None
 
     @staticmethod
+    def strategy_key(strategy_entry: dict) -> str:
+        name = strategy_entry.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        class_name = strategy_entry.get("class_name")
+        if isinstance(class_name, str) and class_name.strip():
+            return class_name.strip()
+        return ""
+
+    @staticmethod
     def find_asset_strategy_entry(asset_entry: dict, strategy_name: str) -> Optional[dict]:
         for strategy_entry in asset_entry.get("strategies", []):
-            if strategy_entry.get("name") == strategy_name:
+            if isinstance(strategy_entry, dict) and ConfigurationSchema.strategy_key(strategy_entry) == strategy_name:
                 return strategy_entry
         return None
 
@@ -224,7 +234,7 @@ class ConfigurationSchema:
     def entry_key(list_entry: dict) -> str:
         if "base_ticker_symbol" in list_entry or "quote_ticker_symbol" in list_entry:
             return ConfigurationSchema.asset_symbol(list_entry)
-        return str(list_entry.get("name", ""))
+        return ConfigurationSchema.strategy_key(list_entry)
 
     @staticmethod
     def _find_list_entry(list_entries: list, key: str) -> Optional[dict]:
@@ -302,14 +312,14 @@ class ConfigurationSchema:
         asset_entry = ConfigurationSchema.find_asset_entry(raw_config, asset_symbol)
         if asset_entry is None:
             return False, f"Unknown asset '{asset_symbol}'."
-        strategy_name = strategy_payload.get("name") or strategy_payload.get("class_name")
+        strategy_name = ConfigurationSchema.strategy_key(strategy_payload)
         if not strategy_name:
             return False, "Strategy payload must include 'name' or 'class_name'."
         strategies = asset_entry.get("strategies")
         if strategies is None:
             strategies = []
             asset_entry["strategies"] = strategies
-        if ConfigurationSchema.find_asset_strategy_entry(asset_entry, str(strategy_name)) is not None:
+        if ConfigurationSchema.find_asset_strategy_entry(asset_entry, strategy_name) is not None:
             return False, f"Strategy '{strategy_name}' already exists on asset '{asset_symbol}'."
         strategies.append(copy.deepcopy(strategy_payload))
         return True, ""
@@ -323,7 +333,7 @@ class ConfigurationSchema:
         if not isinstance(strategies, list):
             return False, f"Asset '{asset_symbol}' has no strategies configured."
         for idx, entry in enumerate(strategies):
-            if isinstance(entry, dict) and entry.get("name") == strategy_name:
+            if isinstance(entry, dict) and ConfigurationSchema.strategy_key(entry) == strategy_name:
                 strategies.pop(idx)
                 return True, ""
         return False, f"Strategy '{strategy_name}' not found on asset '{asset_symbol}'."

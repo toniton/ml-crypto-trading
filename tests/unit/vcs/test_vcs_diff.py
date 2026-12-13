@@ -204,3 +204,50 @@ def test_vcs_diff_strategy_add_and_remove_operations(mock_db_manager):
     assert paths["assets.BTC_USD.strategies.LegacySell"].operation == "remove"
     assert paths["assets.BTC_USD.strategies.LegacySell"].old_value["name"] == "LegacySell"
     assert paths["assets.BTC_USD.strategies.LegacySell"].new_value is None
+
+
+def test_vcs_diff_unnamed_static_strategy_uses_class_name_key(mock_db_manager):
+    vcs = VCSService(mock_db_manager)
+
+    config_v1 = {
+        "assets": [
+            {
+                "base_ticker_symbol": "BTC",
+                "quote_ticker_symbol": "USD",
+                "strategies": [
+                    {
+                        "type": "STATIC",
+                        "class_name": "SellProfitTakingStrategy",
+                        "action": "SELL",
+                        "enabled": True,
+                    }
+                ],
+            }
+        ],
+    }
+
+    config_v2 = {
+        "assets": [
+            {
+                "base_ticker_symbol": "BTC",
+                "quote_ticker_symbol": "USD",
+                "strategies": [
+                    {
+                        "type": "STATIC",
+                        "class_name": "HammerAccumulationStrategy",
+                        "action": "BUY",
+                        "enabled": True,
+                    }
+                ],
+            }
+        ],
+    }
+
+    c1 = vcs.commit(config_v1, author="test", message="v1", ref="HEAD")
+    c2 = vcs.commit(config_v2, author="test", message="v2", ref="HEAD")
+
+    diff = vcs.diff(c1.hash, c2.hash)
+    paths = {ch.path: ch for ch in diff}
+
+    assert paths["assets.BTC_USD.strategies.HammerAccumulationStrategy"].operation == "add"
+    assert paths["assets.BTC_USD.strategies.SellProfitTakingStrategy"].operation == "remove"

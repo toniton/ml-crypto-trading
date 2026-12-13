@@ -252,8 +252,17 @@ class ConfigurationService(AgentLoggingMixin):
                 field = components.get(field_name)
                 return field.value if field is not None else None
 
+            raw_weight = value("weight")
             raw_allowed = value("allowed_regimes")
             raw_regime_weights = value("regime_weights")
+            coerced_weight = self._coerce_weight(raw_weight)
+            coerced_regime_weights: Optional[dict[str, float]] = None
+            if isinstance(raw_regime_weights, dict):
+                coerced_regime_weights = {}
+                for key, val in raw_regime_weights.items():
+                    coerced_val = self._coerce_weight(val)
+                    if coerced_val is not None:
+                        coerced_regime_weights[str(key).strip().upper()] = coerced_val
             cards.append(
                 StrategyCard(
                     name=name,
@@ -261,17 +270,13 @@ class ConfigurationService(AgentLoggingMixin):
                     action=str(value("action")) if value("action") is not None else "",
                     kind=str(value("type")) if value("type") is not None else "",
                     enabled=value("enabled") if value("enabled") is not None else None,
-                    weight=float(value("weight")) if value("weight") is not None else None,
+                    weight=coerced_weight,
                     expression=value("expression") if value("expression") is not None else None,
                     class_name=value("class_name") if value("class_name") is not None else None,
                     schedule_timezone=value("schedule.timezone"),
                     schedule_windows=value("schedule.windows"),
                     allowed_regimes=[str(r) for r in raw_allowed] if isinstance(raw_allowed, list) else None,
-                    regime_weights=(
-                        {str(k): float(v) for k, v in raw_regime_weights.items()}
-                        if isinstance(raw_regime_weights, dict)
-                        else None
-                    ),
+                    regime_weights=coerced_regime_weights,
                 )
             )
         return sorted(cards, key=lambda card: card.name)
@@ -539,6 +544,22 @@ class ConfigurationService(AgentLoggingMixin):
             return None
 
     @staticmethod
+    def _coerce_weight(raw: Any) -> Optional[float]:
+        if raw is None or isinstance(raw, bool):
+            return None
+        if isinstance(raw, (int, float)):
+            return float(raw)
+        if isinstance(raw, str):
+            normalized = raw.replace(",", ".").strip()
+            if not normalized:
+                return None
+            try:
+                return float(normalized)
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
     def _normalize_change_values(validated_config: TradingConfig, changes: List[ConfigChange]) -> None:
         normalized_config = TRADING_CONFIG_ADAPTER.dump_python(validated_config, mode="json")
         for change in changes:
@@ -546,9 +567,21 @@ class ConfigurationService(AgentLoggingMixin):
                 continue
             if change.operation == "add":
                 asset_symbol, path_strategy_name = ConfigurationSchema.parse_strategy_path(change.path)
-                payload_name = change.new_value.get("name") if isinstance(change.new_value, dict) else None
-                target_name = path_strategy_name or (
-                    payload_name.strip() if isinstance(payload_name, str) and payload_name.strip() else None
+                payload = change.new_value if isinstance(change.new_value, dict) else {}
+                payload_name = payload.get("name")
+                payload_class_name = payload.get("class_name")
+                target_name = (
+                    path_strategy_name
+                    or (
+                        payload_name.strip()
+                        if isinstance(payload_name, str) and payload_name.strip()
+                        else None
+                    )
+                    or (
+                        payload_class_name.strip()
+                        if isinstance(payload_class_name, str) and payload_class_name.strip()
+                        else None
+                    )
                 )
                 if asset_symbol and target_name:
                     normalized_strategy = ConfigurationSchema.get_value(
@@ -598,11 +631,12 @@ class ConfigurationService(AgentLoggingMixin):
             return
         action = "BUY" if parts[3] == "buy" else "SELL"
         weights = [
-            float(strategy.get("weight", 1.0))
+            coerced
             for strategy in asset_entry.get("strategies", []) or []
             if isinstance(strategy, dict)
             and strategy.get("enabled", True) is not False
             and str(strategy.get("action", "")).upper() == action
+            and (coerced := ConfigurationService._coerce_weight(strategy.get("weight", 1.0))) is not None
         ]
         if not weights or len(weights) > 12:
             return
@@ -689,13 +723,15 @@ class ConfigurationService(AgentLoggingMixin):
 
         registry = self.get_strategy_registry()
         for asset in validated_config.assets:
-            if asset.ticker_symbol not in touched_assets:
+            if asset.ticker_symbol not in touched_assets or not asset.enabled:
                 continue
             enabled_actions: set[TradeAction] = set()
             for entry in asset.strategies or []:
+                if not entry.enabled:
+                    continue
                 try:
                     resolved = StrategyResolver._resolve_entry(entry, registry, asset)  # pylint: disable=protected-access
-                    if entry.enabled and resolved.action is not None:
+                    if resolved.action is not None:
                         enabled_actions.add(resolved.action)
                 except ValueError as exc:
                     errors.append(str(exc))
