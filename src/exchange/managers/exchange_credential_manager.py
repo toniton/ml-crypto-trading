@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Any, ClassVar, Optional
@@ -7,6 +8,7 @@ from typing import Any, ClassVar, Optional
 import ccxt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from dotenv import dotenv_values
 
 from src.configuration.environment_config import EnvironmentConfig
 from src.configuration.exchanges_config import ExchangesConfig
@@ -112,14 +114,15 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 key = None
             if key is not None:
                 return CredentialCipher(key.get_secret_value())
+        env_key = os.getenv("CREDENTIAL_ENCRYPTION_KEY")
+        if env_key and env_key.strip():
+            return CredentialCipher(env_key)
         try:
-            env_cfg = EnvironmentConfig()
-            if env_cfg.credential_encryption_key:
-                return CredentialCipher(
-                    env_cfg.credential_encryption_key.get_secret_value()
-                )
-        except Exception as exc:  # pylint: disable=broad-except
-            _ = exc
+            dotenv_key = dotenv_values(".env").get("CREDENTIAL_ENCRYPTION_KEY")
+        except OSError:
+            dotenv_key = None
+        if isinstance(dotenv_key, str) and dotenv_key.strip():
+            return CredentialCipher(dotenv_key)
         return CredentialCipher(None)
 
     def attach_managers(

@@ -95,7 +95,7 @@ if (-not (Test-Path $EnvFile)) {
 
 $HasEncryptionKey = $false
 if (Test-Path $EnvFile) {
-    $HasEncryptionKey = [bool](Select-String -Path $EnvFile -Pattern '^CREDENTIAL_ENCRYPTION_KEY=\S+' -Quiet)
+    $HasEncryptionKey = [bool](Select-String -Path $EnvFile -Pattern '^CREDENTIAL_ENCRYPTION_KEY=.*\S' -Quiet)
 }
 if (-not $HasEncryptionKey) {
     $GeneratedKey = & $VenvPython -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode('utf-8'))"

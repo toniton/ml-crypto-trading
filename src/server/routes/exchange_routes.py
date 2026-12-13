@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
+
+logger = logging.getLogger(__name__)
 
 
 class SaveExchangeCredentialRequest(BaseModel):
@@ -43,6 +46,7 @@ def create_exchange_router(
                 "exchanges": credential_manager.list_providers_status(),
             }
         except Exception as exc:
+            logger.error("Failed to list exchange credentials: %s", type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to list exchange credentials.",
@@ -68,9 +72,14 @@ def create_exchange_router(
                 detail=str(exc),
             ) from exc
         except Exception as exc:
+            logger.error(
+                "Failed to save credentials for '%s': %s",
+                req.provider,
+                type(exc).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to save credentials for '{req.provider}': {exc}",
+                detail=f"Failed to save credentials for '{req.provider}'.",
             ) from exc
 
     @router.delete("/credentials/{provider}")
@@ -87,6 +96,11 @@ def create_exchange_router(
                 detail=str(exc),
             ) from exc
         except Exception as exc:
+            logger.error(
+                "Failed to delete credentials for '%s': %s",
+                provider,
+                type(exc).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Failed to delete credentials for '{provider}'.",
@@ -105,9 +119,14 @@ def create_exchange_router(
                 detail=str(exc),
             ) from exc
         except Exception as exc:
+            logger.error(
+                "Connection test failed for '%s': %s",
+                req.provider,
+                type(exc).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Connection test failed for '{req.provider}': {exc}",
+                detail=f"Connection test failed for '{req.provider}'.",
             ) from exc
 
     return router

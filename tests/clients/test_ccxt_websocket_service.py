@@ -83,6 +83,57 @@ class TestCCXTExchangeWebSocketService(unittest.IsolatedAsyncioTestCase):
         }
         callback.assert_called_once_with("CCXT_BINANCE", SubscriptionVisibility.PUBLIC, expected_wrapped_data)
 
+    @patch('asyncio.sleep', new_callable=AsyncMock)
+    async def test_watch_subscription_normalizes_symbols_for_ccxt(self, _mock_sleep):
+        mock_exchange = MagicMock()
+
+        async def stop_ticker(sym):
+            self.service._is_running = False
+            return {'symbol': sym, 'last': 50000}
+
+        async def stop_ohlcv(sym, timeframe):
+            self.service._is_running = False
+            return [[1700000000000, 1, 2, 0.5, 1.5, 10]]
+
+        async def stop_orders(sym):
+            self.service._is_running = False
+            return [{'id': 'o1', 'symbol': sym}]
+
+        mock_exchange.watch_ticker = AsyncMock(side_effect=stop_ticker)
+        mock_exchange.watch_ohlcv = AsyncMock(side_effect=stop_ohlcv)
+        mock_exchange.watch_orders = AsyncMock(side_effect=stop_orders)
+        self.service._exchange = mock_exchange
+
+        callback = MagicMock()
+        self.service._callback = callback
+
+        # Ticker
+        self.service._is_running = True
+        ticker_sub = MagicMock()
+        ticker_sub.payload = {'type': 'ticker', 'symbol': 'BTC_USD'}
+        ticker_sub.visibility = SubscriptionVisibility.PUBLIC
+        await self.service._watch_subscription(ticker_sub)
+        mock_exchange.watch_ticker.assert_awaited_once_with('BTC/USD')
+        assert callback.call_args[0][2]['symbol'] == 'BTC_USD'
+
+        # OHLCV
+        self.service._is_running = True
+        ohlcv_sub = MagicMock()
+        ohlcv_sub.payload = {'type': 'ohlcv', 'symbol': 'BTC_USD', 'timeframe': '1h'}
+        ohlcv_sub.visibility = SubscriptionVisibility.PUBLIC
+        await self.service._watch_subscription(ohlcv_sub)
+        mock_exchange.watch_ohlcv.assert_awaited_once_with('BTC/USD', '1h')
+        assert callback.call_args[0][2]['symbol'] == 'BTC_USD'
+
+        # Orders
+        self.service._is_running = True
+        orders_sub = MagicMock()
+        orders_sub.payload = {'type': 'orders', 'symbol': 'BTC_USD'}
+        orders_sub.visibility = SubscriptionVisibility.PRIVATE
+        await self.service._watch_subscription(orders_sub)
+        mock_exchange.watch_orders.assert_awaited_once_with('BTC/USD')
+        assert callback.call_args[0][2]['symbol'] == 'BTC_USD'
+
     def test_unsubscribe(self):
         self.service._tasks['ticker_BTC/USDT'] = MagicMock()
         self.service._subscriptions['ticker_BTC/USDT'] = MagicMock()

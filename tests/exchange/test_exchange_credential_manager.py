@@ -274,3 +274,16 @@ class TestExchangeCredentialManager:
         assert resolved.api_key == "env-api-key-1111"
         statuses = {item["provider"]: item for item in manager.list_providers_status()}
         assert statuses["REVOLUT_X"]["credential_source"] == "env"
+
+    def test_default_cipher_loads_env_key_without_unrelated_config_fields(
+            self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("APP_ENV", raising=False)
+        monkeypatch.delenv("DATABASE_CONNECTION_HOST", raising=False)
+        monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", "standalone-secret-key")
+
+        manager = ExchangeCredentialManager(
+            db_manager=NoopDatabaseManager(),
+            environment_config=None,
+        )
+        assert manager._cipher.is_enabled is True

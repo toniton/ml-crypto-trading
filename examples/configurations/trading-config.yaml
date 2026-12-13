@@ -94,7 +94,7 @@ assets:
 #  - name: "BTC (Revolut X)"
 #    base_ticker_symbol: "BTC"
 #    quote_ticker_symbol: "USD"
-#    exchange: "CCXT_REVOLUTX"
+#    exchange: "REVOLUT_X"
 #    separator: "/"
 #    min_quantity: 0.0001
 #    quote_decimals: 2

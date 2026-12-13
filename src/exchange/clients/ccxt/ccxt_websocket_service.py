@@ -182,6 +182,7 @@ class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         payload = sub.payload
         sub_type = payload["type"]
         symbol = payload["symbol"]
+        normalized_symbol = self._normalize_symbol(symbol)
         provider_name = self.get_provider_name()
 
         disconnected = False
@@ -189,14 +190,16 @@ class CCXTExchangeWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
             try:
                 data = None
                 if sub_type == "ticker":
-                    data = await self._exchange.watch_ticker(symbol)
+                    data = await self._exchange.watch_ticker(normalized_symbol)
                 elif sub_type == "ohlcv":
                     timeframe = payload["timeframe"]
-                    data = await self._exchange.watch_ohlcv(symbol, timeframe)
+                    data = await self._exchange.watch_ohlcv(
+                        normalized_symbol, timeframe
+                    )
                 elif sub_type == "balance":
                     data = await self._exchange.watch_balance()
                 elif sub_type == "orders":
-                    data = await self._exchange.watch_orders(symbol)
+                    data = await self._exchange.watch_orders(normalized_symbol)
 
                 if disconnected:
                     disconnected = False

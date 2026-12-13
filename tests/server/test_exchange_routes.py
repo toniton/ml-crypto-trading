@@ -138,3 +138,31 @@ class TestExchangeRoutes:
         del_resp = client.delete("/api/v1/exchanges/credentials/REVOLUT_X")
         assert del_resp.status_code == 500
         assert "DB offline" not in del_resp.text
+
+    def test_save_and_test_connection_do_not_expose_raw_exception_details(self) -> None:
+        manager = MagicMock(spec=ExchangeCredentialManager)
+        manager.save_credential.side_effect = RuntimeError("SECRET_SQL_OR_TOKEN_LEAK")
+        manager.test_connection.side_effect = RuntimeError("SECRET_SQL_OR_TOKEN_LEAK")
+        app = FastAPI()
+        app.include_router(create_exchange_router(manager))
+        client = TestClient(app)
+
+        save_resp = client.post(
+            "/api/v1/exchanges/credentials",
+            json={
+                "provider": "REVOLUT_X",
+                "api_key": "k",
+                "secret_key": "s",
+            },
+        )
+        assert save_resp.status_code == 500
+        assert save_resp.json()["detail"] == "Failed to save credentials for 'REVOLUT_X'."
+        assert "SECRET_SQL_OR_TOKEN_LEAK" not in save_resp.text
+
+        test_resp = client.post(
+            "/api/v1/exchanges/test-connection",
+            json={"provider": "REVOLUT_X"},
+        )
+        assert test_resp.status_code == 500
+        assert test_resp.json()["detail"] == "Connection test failed for 'REVOLUT_X'."
+        assert "SECRET_SQL_OR_TOKEN_LEAK" not in test_resp.text
