@@ -23,6 +23,7 @@ class ExchangeProvidersEnum(Enum):
     CCXT_COINBASE = "CCXT_COINBASE"
     CCXT_BYBIT = "CCXT_BYBIT"
     CCXT_KUCOIN = "CCXT_KUCOIN"
+    REVOLUT_X = "REVOLUT_X"
     BACKTEST = "BACKTEST"
 
 

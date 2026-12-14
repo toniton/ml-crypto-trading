@@ -1,3 +1,6 @@
 crypto_dot_com:
   rest_endpoint: https://api.crypto.com/exchange/v1/
   websocket_endpoint: wss://stream.crypto.com/exchange/v1/
+revolut_x:
+  rest_endpoint: https://revx.revolut.com/api
+  websocket_endpoint: wss://revx.revolut.com/api/ws/1.0

@@ -46,6 +46,8 @@ class RequestHelper(ApplicationLoggingMixin):
             with urlopen(request) as response:
                 cls().app_logger.debug(f"Request to {request.full_url} returned {response.status}")
                 body = response.read()
+                if not body or not body.strip():
+                    return {}
                 return json.loads(body)
 
         except HTTPError as exc:

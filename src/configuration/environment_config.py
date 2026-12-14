@@ -19,6 +19,25 @@ class ExchangeCredentials(BaseModel):
     model_config = SettingsConfigDict(extra='ignore')
 
 
+class RevolutXCredentials(ExchangeCredentials):
+    """Credentials and optional region setting for Revolut X (Ed25519)."""
+
+    secret_key_path: Optional[str] = None
+    region: Optional[str] = None
+
+    def resolve_secret_key(self) -> Optional[str]:
+        """Return normalized PEM private key from inline secret or PEM file path."""
+        if self.secret_key is not None:
+            raw = self.secret_key.get_secret_value().strip()
+            if raw:
+                return raw.replace("\\n", "\n")
+        if self.secret_key_path:
+            with open(self.secret_key_path, "r", encoding="utf-8") as handle:
+                raw_file = handle.read().strip()
+            return raw_file or None
+        return None
+
+
 class CCXTProviderSettings(BaseModel):
     binance: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
     kraken: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
@@ -30,16 +49,16 @@ class CCXTProviderSettings(BaseModel):
 
     def get_provider_credentials(self, provider: Any) -> Optional[ExchangeCredentials]:
         key = provider.name if isinstance(provider, Enum) else str(provider).upper()
-        if "BINANCE" in key:
-            return self.binance
-        if "KRAKEN" in key:
-            return self.kraken
-        if "COINBASE" in key:
-            return self.coinbase
-        if "BYBIT" in key:
-            return self.bybit
-        if "KUCOIN" in key:
-            return self.kucoin
+        provider_map: dict[str, ExchangeCredentials] = {
+            "BINANCE": self.binance,
+            "KRAKEN": self.kraken,
+            "COINBASE": self.coinbase,
+            "BYBIT": self.bybit,
+            "KUCOIN": self.kucoin,
+        }
+        for token, creds in provider_map.items():
+            if token in key:
+                return creds
         return None
 
 
@@ -47,6 +66,8 @@ class EnvironmentConfig(BaseSettings):
     app_env: AppEnvEnum
     database_connection_host: str = Field()
     crypto_dot_com: Optional[ExchangeCredentials] = None
+    revolut_x: Optional[RevolutXCredentials] = None
+    credential_encryption_key: Optional[SecretStr] = None
     postgres_user: Optional[str] = None
     postgres_database: Optional[str] = None
     postgres_password: Optional[SecretStr] = None

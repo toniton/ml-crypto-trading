@@ -59,6 +59,7 @@ from src.database.noop_database_manager import NoopDatabaseManager
 from src.database.repositories.providers.postgres_order_repository import PostgresOrderRepository
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.events.message_event_bus import MessageEventBus
+from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
 from src.llm import LlmRuntimeManager, ToolFactory
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.logging.manager import LoggingManager
@@ -159,6 +160,7 @@ class Application(ApplicationLoggingMixin):
         self._automation: Optional[AutomationController] = None
         self._conversation_service: Optional[ConversationService] = None
         self._llm_manager: Optional[LlmRuntimeManager] = None
+        self._exchange_credential_manager: Optional[ExchangeCredentialManager] = None
         self._event_bus: Optional[EventBus] = None
 
         atexit.register(self.shutdown)
@@ -211,6 +213,8 @@ class Application(ApplicationLoggingMixin):
 
         self._setup_service_clients(ExchangeRestService)
         self._setup_service_clients(ExchangeWebSocketService)
+        if self._exchange_credential_manager is not None:
+            self._exchange_credential_manager.apply_database_credentials()
 
     def _setup_service_clients(
             self, service_class: type[ExchangeRestService | ExchangeWebSocketService]
@@ -299,6 +303,12 @@ class Application(ApplicationLoggingMixin):
             config_vcs=self._vcs,
         )
         self._managers = self._create_managers(db_manager)
+        self._exchange_credential_manager = ExchangeCredentialManager(
+            db_manager=db_manager,
+            environment_config=self._environment_config,
+            rest_manager=self._managers.rest_manager,
+            websocket_manager=self._managers.websocket_manager,
+        )
         self._setup_clients()
         self._setup_protections()
         self._config_listener.start()
@@ -451,6 +461,7 @@ class Application(ApplicationLoggingMixin):
                 host=self._application_config.api_host,
                 port=self._application_config.api_port,
                 runtime_debug_service=self._runtime_debug_service,
+                exchange_credential_manager=self._exchange_credential_manager,
             )
             self._api_server.start()
 

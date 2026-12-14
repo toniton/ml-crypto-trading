@@ -54,6 +54,47 @@ class TestCryptoDotComRestService(unittest.TestCase):
         mock_execute.assert_called_once()
         mock_mapper.map.assert_called_once()
 
+    @patch('src.trading.helpers.request_helper.RequestHelper.execute_request')
+    def test_execute_public_endpoint_succeeds_without_credentials(self, mock_execute):
+        self.config.crypto_dot_com.api_key = None
+        self.config.crypto_dot_com.secret_key = None
+        unauthed_service = CryptoDotComRestService()
+
+        mock_execute.return_value = {
+            "id": 1,
+            "method": "public/get-tickers",
+            "result": {
+                "data": [
+                    {
+                        "i": "BTC_USD",
+                        "b": "50000",
+                        "k": "50010",
+                        "a": "50005",
+                        "h": "51000",
+                        "l": "49000",
+                        "v": "10",
+                        "vv": "500050",
+                        "t": 1700000000000,
+                    }
+                ]
+            }
+        }
+        builder = unauthed_service.builder().market_data("BTC_USD")
+        market = unauthed_service.execute(builder)
+
+        self.assertIsNotNone(market)
+        self.assertEqual(market.close_price, Decimal("50005"))
+        mock_execute.assert_called_once()
+
+    def test_execute_private_endpoint_raises_without_credentials(self):
+        self.config.crypto_dot_com.api_key = None
+        self.config.crypto_dot_com.secret_key = None
+        unauthed_service = CryptoDotComRestService()
+
+        builder = unauthed_service.builder().account_balance()
+        with self.assertRaises(ValueError):
+            unauthed_service.execute(builder)
+
 
 class TestCryptoDotComRestBuilderOpenOrders(unittest.TestCase):
     def test_get_open_orders_endpoint(self):

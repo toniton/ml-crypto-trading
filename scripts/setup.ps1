@@ -1,4 +1,4 @@
-# MCT Trading Bot - Environment Setup (PowerShell for Windows)
+﻿# MCT Trading Bot - Environment Setup (PowerShell for Windows)
 param(
     [string]$DbChoice = ""
 )
@@ -91,6 +91,16 @@ if (-not (Test-Path $EnvFile)) {
         Write-Host "Creating .env from .env.example..."
         Copy-Item -Path $EnvExample -Destination $EnvFile
     }
+}
+
+$HasEncryptionKey = $false
+if (Test-Path $EnvFile) {
+    $HasEncryptionKey = [bool](Select-String -Path $EnvFile -Pattern '^CREDENTIAL_ENCRYPTION_KEY=.*\S' -Quiet)
+}
+if (-not $HasEncryptionKey) {
+    $GeneratedKey = & $VenvPython -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode('utf-8'))"
+    Set-EnvVariable "CREDENTIAL_ENCRYPTION_KEY" $GeneratedKey $EnvFile
+    Write-Host "Generated persistent CREDENTIAL_ENCRYPTION_KEY in .env."
 }
 
 # 6. Database Prerequisite Setup

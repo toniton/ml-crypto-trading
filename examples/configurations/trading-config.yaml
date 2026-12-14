@@ -91,4 +91,14 @@ assets:
 #    quantity_decimals: 1
 #    candles_timeframe: "MIN1"
 #    schedule: 0
+#  - name: "BTC (Revolut X)"
+#    base_ticker_symbol: "BTC"
+#    quote_ticker_symbol: "USD"
+#    exchange: "REVOLUT_X"
+#    separator: "/"
+#    min_quantity: 0.0001
+#    quote_decimals: 2
+#    quantity_decimals: 6
+#    candles_timeframe: "MIN5"
+#    schedule: 1
 dynamic_quantity: "max(min_qty, min((equity * risk_pct / close) * confidence * (1.5 if rsi(14) > 60 else 1) * (1.5 if pnl > 0 else 0.5), equity * 0.1 / close))"

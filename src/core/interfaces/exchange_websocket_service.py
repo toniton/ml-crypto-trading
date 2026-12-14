@@ -7,6 +7,7 @@ from src.core.interfaces.auth_handler import AuthHandler
 from src.core.interfaces.exchange_websocket_builder import ExchangeWebSocketBuilder
 from src.core.interfaces.heartbeat_handler import HeartbeatHandler
 from src.core.interfaces.subscription_data import SubscriptionVisibility
+from src.entities.exchange_credential import ResolvedExchangeCredentials
 
 
 class ExchangeWebSocketService(ABC):
@@ -54,3 +55,7 @@ class ExchangeWebSocketService(ABC):
     @abstractmethod
     def unsubscribe(self, builder: ExchangeWebSocketBuilder):
         pass
+
+    def reload_credentials(self, credentials: ResolvedExchangeCredentials) -> None:
+        """Refresh runtime credentials when updated via settings."""
+        del credentials

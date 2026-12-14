@@ -3,6 +3,7 @@ from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from api.interfaces.order import TradeAction
+from api.interfaces.timeframe import Timeframe
 from src.exchange.clients.ccxt.ccxt_rest_builder import CCXTExchangeRestBuilder
 from src.exchange.clients.ccxt.ccxt_rest_service import CCXTExchangeRestService
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
@@ -11,8 +12,10 @@ from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 class TestCCXTRestExecution(unittest.TestCase):
     def setUp(self):
         self.mock_exchange = MagicMock()
-        with patch.dict(CCXTExchangeRestService._CLASS_MAP, {ExchangeProvidersEnum.CCXT_BINANCE: MagicMock(return_value=self.mock_exchange)}), \
-             patch('src.exchange.clients.ccxt.ccxt_rest_service.EnvironmentConfig'):
+        with patch.dict(
+                CCXTExchangeRestService._CLASS_MAP,
+                {ExchangeProvidersEnum.CCXT_BINANCE: MagicMock(return_value=self.mock_exchange)},
+        ), patch('src.exchange.clients.ccxt.ccxt_config_helper.EnvironmentConfig'):
             self.service = CCXTExchangeRestService(ExchangeProvidersEnum.CCXT_BINANCE)
         self.builder = CCXTExchangeRestBuilder(ExchangeProvidersEnum.CCXT_BINANCE.value)
 

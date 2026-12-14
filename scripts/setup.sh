@@ -110,6 +110,13 @@ if [ ! -f "${PROJECT_ROOT}/.env" ]; then
     fi
 fi
 
+# Generate persistent CREDENTIAL_ENCRYPTION_KEY once if not already set in .env
+if ! grep -Eq '^CREDENTIAL_ENCRYPTION_KEY=.*[^[:space:]]' "${PROJECT_ROOT}/.env" 2>/dev/null; then
+    GENERATED_KEY=$("${VENV_PYTHON}" -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode('utf-8'))")
+    set_env_var "CREDENTIAL_ENCRYPTION_KEY" "${GENERATED_KEY}" "${PROJECT_ROOT}/.env"
+    echo "Generated persistent CREDENTIAL_ENCRYPTION_KEY in .env."
+fi
+
 # 6. Database Prerequisite Setup
 echo ""
 echo "--------------------------------------------------"

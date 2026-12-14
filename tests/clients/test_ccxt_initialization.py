@@ -7,6 +7,7 @@ from src.configuration.environment_config import AppEnvEnum, EnvironmentConfig
 from src.configuration.llm_config import LlmConfig
 from src.core.interfaces.database_manager import DatabaseManager
 from src.exchange.clients.ccxt.ccxt_rest_service import CCXTExchangeRestService
+from src.exchange.clients.revolutx.revolutx_rest_service import RevolutXRestService
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.vcs.application.service import VCSService
 
@@ -68,19 +69,27 @@ class TestCCXTInitialization(unittest.TestCase):
             self.addCleanup(app.shutdown)
             app.startup()
 
-        # Supported providers: 'binance', 'kraken', 'coinbase', 'bybit', 'kucoin' (5) + 'cryptodotcom' (1)
+        # Supported providers: 'binance', 'kraken', 'coinbase', 'bybit', 'kucoin' (5) + 'cryptodotcom' (1) + 'revolut_x' (1)
         ccxt_providers = CCXTExchangeRestService.get_supported_providers()
         self.assertEqual(len(ccxt_providers), 5)
 
+        expected_providers = list(ccxt_providers) + [
+            ExchangeProvidersEnum.CRYPTO_DOT_COM,
+            ExchangeProvidersEnum.REVOLUT_X,
+        ]
         # Verify REST services registered
-        for provider in list(ccxt_providers) + [ExchangeProvidersEnum.CRYPTO_DOT_COM]:
+        for provider in expected_providers:
             provider_name = provider.value if isinstance(provider, ExchangeProvidersEnum) else provider
             self.assertTrue(app._managers.rest_manager.get_service(provider_name) is not None)
 
         # Verify WebSocket services registered
-        for provider in list(ccxt_providers) + [ExchangeProvidersEnum.CRYPTO_DOT_COM]:
+        for provider in expected_providers:
             provider_name = provider.value if isinstance(provider, ExchangeProvidersEnum) else provider
             self.assertTrue(app._managers.websocket_manager.get_service(provider_name) is not None)
 
+        self.assertIsInstance(
+            app._managers.rest_manager.get_service(ExchangeProvidersEnum.REVOLUT_X.value),
+            RevolutXRestService,
+        )
         self.assertEqual(mock_rest_init.call_count, 5)
         self.assertEqual(mock_ws_init.call_count, 5)
