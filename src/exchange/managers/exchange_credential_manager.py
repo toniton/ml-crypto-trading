@@ -476,15 +476,33 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             self._reload_provider_services(spec.provider, resolved)
             return deleted
 
+    @staticmethod
+    def _find_service_case_insensitive(
+            manager: RestManager | WebSocketManager,
+            provider: str,
+    ) -> Any:
+        direct = manager.find(provider)
+        if direct is not None:
+            return direct
+        target_upper = provider.strip().upper()
+        for registered_name in manager.get_registered_services():
+            if str(registered_name).strip().upper() == target_upper:
+                return manager.find(registered_name)
+        return None
+
     def _reload_provider_services(
             self, provider: str, resolved: ResolvedExchangeCredentials
     ) -> None:
         if self._rest_manager is not None:
-            rest_service = self._rest_manager.find(provider)
+            rest_service = self._find_service_case_insensitive(
+                self._rest_manager, provider
+            )
             if rest_service is not None:
                 rest_service.reload_credentials(resolved)
         if self._websocket_manager is not None:
-            ws_service = self._websocket_manager.find(provider)
+            ws_service = self._find_service_case_insensitive(
+                self._websocket_manager, provider
+            )
             if ws_service is not None:
                 ws_service.reload_credentials(resolved)
 

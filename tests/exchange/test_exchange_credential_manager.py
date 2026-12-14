@@ -21,6 +21,8 @@ from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.database.sqlalchemy_unit_of_work import SqlAlchemyUnitOfWork
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
+from src.exchange.managers.rest_manager import RestManager
+from src.exchange.managers.websocket_manager import WebSocketManager
 from src.security.credential_cipher import CredentialCipher
 
 
@@ -287,3 +289,40 @@ class TestExchangeCredentialManager:
             environment_config=None,
         )
         assert manager._cipher.is_enabled is True
+
+    def test_reload_and_apply_match_lowercase_registered_services(self) -> None:
+        db = _SqliteDbManager()
+        env_cfg = self._build_env_config()
+        rest_manager = RestManager()
+        ws_manager = WebSocketManager()
+
+        rest_service = MagicMock()
+        rest_service.get_provider_name.return_value = "crypto_dot_com"
+        ws_service = MagicMock()
+        ws_service.get_provider_name.return_value = "crypto_dot_com"
+        rest_manager.register_service(rest_service)
+        ws_manager.register_service(ws_service)
+
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=env_cfg,
+            rest_manager=rest_manager,
+            websocket_manager=ws_manager,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+
+        manager.save_credential(
+            provider="CRYPTO_DOT_COM",
+            api_key="cdc-api-key",
+            secret_key="cdc-secret-key",
+        )
+        assert rest_service.reload_credentials.call_count == 1
+        assert ws_service.reload_credentials.call_count == 1
+
+        manager.apply_database_credentials()
+        assert rest_service.reload_credentials.call_count == 2
+        assert ws_service.reload_credentials.call_count == 2
+
+        assert manager.delete_credential("CRYPTO_DOT_COM") is True
+        assert rest_service.reload_credentials.call_count == 3
+        assert ws_service.reload_credentials.call_count == 3
