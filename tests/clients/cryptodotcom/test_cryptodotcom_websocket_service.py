@@ -2,7 +2,9 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from src.configuration.exchanges_config import ExchangesConfig
+from src.core.interfaces.exchange_credential_provider import ExchangeCredentialProvider
 from src.core.interfaces.subscription_data import SubscriptionVisibility
+from src.entities.exchange_credential import ResolvedExchangeCredentials
 from src.exchange.clients.cryptodotcom.cryptodotcom_websocket_builder import CryptoDotComWebSocketBuilder
 from src.exchange.clients.cryptodotcom.cryptodotcom_websocket_service import CryptoDotComWebSocketService
 
@@ -128,4 +130,73 @@ class TestCryptoDotComWebSocketService(unittest.TestCase):
         self.service._handle_error("CRYPTO_DOT_COM", "CRYPTO_DOT_COM-public", RuntimeError("Network down"))
 
         mock_error_cb.assert_called_once_with("CRYPTO_DOT_COM", "CRYPTO_DOT_COM-public", "RuntimeError")
+
+    @patch('src.exchange.clients.cryptodotcom.handlers.auths.cryptodotcom_auth_handler.ExchangesConfig')
+    def test_unmanaged_service_uses_auth_handler_from_config(self, mock_auth_config_cls):
+        cfg = MagicMock()
+        cfg.crypto_dot_com.api_key = "config-key"
+        cfg.crypto_dot_com.secret_key = "config-secret"
+        mock_auth_config_cls.return_value = cfg
+
+        auth_req = self.service.get_auth_request()
+
+        mock_auth_config_cls.assert_called_once()
+        self.assertIsNotNone(auth_req)
+        self.assertEqual(auth_req["api_key"], "config-key")
+
+    @patch('src.exchange.clients.cryptodotcom.handlers.auths.cryptodotcom_auth_handler.ExchangesConfig')
+    def test_credential_manager_empty_db_row_does_not_fall_back_to_config(
+            self, mock_auth_config_cls
+    ):
+        cred_manager = MagicMock(spec=ExchangeCredentialProvider)
+        cred_manager.resolve_credentials.return_value = ResolvedExchangeCredentials(
+            provider="CRYPTO_DOT_COM",
+            api_key=None,
+            secret_key=None,
+            source="database",
+        )
+        managed_service = CryptoDotComWebSocketService(credential_manager=cred_manager)
+
+        auth_req = managed_service.get_auth_request()
+
+        mock_auth_config_cls.assert_not_called()
+        self.assertIsNone(auth_req)
+
+    @patch('src.exchange.clients.cryptodotcom.handlers.auths.cryptodotcom_auth_handler.ExchangesConfig')
+    def test_reload_empty_credentials_suppresses_config_fallback(
+            self, mock_auth_config_cls
+    ):
+        self.service.reload_credentials(
+            ResolvedExchangeCredentials(
+                provider="CRYPTO_DOT_COM",
+                api_key=None,
+                secret_key=None,
+                source="database",
+            )
+        )
+
+        auth_req = self.service.get_auth_request()
+
+        mock_auth_config_cls.assert_not_called()
+        self.assertIsNone(auth_req)
+
+    @patch('src.exchange.clients.cryptodotcom.handlers.auths.cryptodotcom_auth_handler.ExchangesConfig')
+    def test_reload_with_credentials_signs_auth_request_without_config(
+            self, mock_auth_config_cls
+    ):
+        self.service.reload_credentials(
+            ResolvedExchangeCredentials(
+                provider="CRYPTO_DOT_COM",
+                api_key="db-key",
+                secret_key="db-secret",
+                source="database",
+            )
+        )
+
+        auth_req = self.service.get_auth_request()
+
+        mock_auth_config_cls.assert_not_called()
+        self.assertIsNotNone(auth_req)
+        self.assertEqual(auth_req["api_key"], "db-key")
+        self.assertIn("sig", auth_req)
 

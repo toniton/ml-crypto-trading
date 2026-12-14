@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import hmac
 import time
@@ -14,20 +16,29 @@ class CryptoDotComAuthHandler(ApplicationLoggingMixin, AuthHandler):
     def __init__(
             self,
             api_key: Optional[str] = None,
-            secret_key: Optional[str] = None,
-    ):
-        if api_key is not None or secret_key is not None:
-            self._api_key = api_key
-            self._secret_key = secret_key
-        else:
-            config = ExchangesConfig()
-            self._api_key = config.crypto_dot_com.api_key
-            self._secret_key = config.crypto_dot_com.secret_key
+            secret_key: Optional[str | SecretStr] = None,
+    ) -> None:
+        self._api_key = api_key
+        self._secret_key = secret_key
+
+    @classmethod
+    def from_config(cls) -> CryptoDotComAuthHandler:
+        """Create an auth handler backed by configured ExchangesConfig credentials."""
+        config = ExchangesConfig()
+        return cls(
+            api_key=config.crypto_dot_com.api_key,
+            secret_key=config.crypto_dot_com.secret_key,
+        )
 
     def is_auth_response(self, message: dict) -> bool:
         return "method" in message and message["method"] == "public/auth"
 
     def get_auth_request(self) -> Optional[dict]:
+        if not self._api_key or not self._secret_key:
+            self.app_logger.warning(
+                "Crypto.com WebSocket credentials are not configured; skipping auth request."
+            )
+            return None
         nonce = int(time.time() * 1000)
         auth_str = f"public/auth1{self._api_key}{nonce}"
         if isinstance(self._secret_key, SecretStr):

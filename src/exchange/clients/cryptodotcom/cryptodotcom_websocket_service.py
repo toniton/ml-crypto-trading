@@ -36,12 +36,14 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         self._websocket_url = config.crypto_dot_com.websocket_endpoint
         self._api_key: Optional[str] = None
         self._secret_key: Optional[str] = None
+        self._credentials_managed: bool = False
         if credential_manager is not None:
             resolved = credential_manager.resolve_credentials(
                 ExchangeProvidersEnum.CRYPTO_DOT_COM
             )
             self._api_key = resolved.api_key
             self._secret_key = resolved.secret_key
+            self._credentials_managed = True
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._connections: dict[str, dict[SubscriptionVisibility, WebSocketApp | None]] = {}
@@ -58,6 +60,7 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         with self._lock:
             self._api_key = credentials.api_key
             self._secret_key = credentials.secret_key
+            self._credentials_managed = True
             private_conn = self._connections.get(self.get_provider_name(), {}).get(
                 SubscriptionVisibility.PRIVATE
             )
@@ -80,16 +83,21 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         endpoint = "user" if visibility is SubscriptionVisibility.PRIVATE else "market"
         return self._websocket_url + endpoint
 
-    def get_auth_request(self) -> dict:
-        return self.get_auth_handler().get_auth_request()
+    def get_auth_request(self) -> Optional[dict]:
+        handler = self.get_auth_handler()
+        return handler.get_auth_request() if handler is not None else None
 
     def get_auth_handler(self) -> Optional[AuthHandler]:
-        if self._api_key is not None or self._secret_key is not None:
+        with self._lock:
+            managed = self._credentials_managed
+            api_key = self._api_key
+            secret_key = self._secret_key
+        if managed:
             return CryptoDotComAuthHandler(
-                api_key=self._api_key,
-                secret_key=self._secret_key,
+                api_key=api_key,
+                secret_key=secret_key,
             )
-        return CryptoDotComAuthHandler()
+        return CryptoDotComAuthHandler.from_config()
 
     def get_heartbeat_handler(self) -> Optional[HeartbeatHandler]:
         return CryptoDotComHeartbeatHandler()
