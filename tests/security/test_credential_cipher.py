@@ -77,3 +77,14 @@ class TestCredentialCipher:
         assert proc.returncode == 1
         assert "CREDENTIAL_ENCRYPTION_KEY" in proc.stderr
         assert "usr-42" in proc.stderr
+
+    def test_plaintext_starting_with_prefix_is_encrypted_and_roundtrips(self) -> None:
+        cipher = CredentialCipher("passphrase-1")
+        tricky_plaintext = "enc:v1:not-a-fernet-token"
+
+        encrypted = cipher.encrypt(tricky_plaintext)
+        assert encrypted is not None
+        assert encrypted != tricky_plaintext
+        assert encrypted.startswith(CredentialCipher.ENCRYPTED_PREFIX)
+        assert cipher.decrypt(encrypted) == tricky_plaintext
+        assert cipher.encrypt(encrypted) == encrypted

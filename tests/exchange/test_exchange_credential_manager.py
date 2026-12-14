@@ -326,3 +326,21 @@ class TestExchangeCredentialManager:
         assert manager.delete_credential("CRYPTO_DOT_COM") is True
         assert rest_service.reload_credentials.call_count == 3
         assert ws_service.reload_credentials.call_count == 3
+
+    def test_save_credential_rejects_non_finite_and_invalid_fee_overrides(
+            self,
+    ) -> None:
+        db = _SqliteDbManager()
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=self._build_env_config(),
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+        for invalid_fee in ("nan", "inf", "-inf", "Infinity", True, "-0.01", "abc"):
+            with pytest.raises(ValueError):
+                manager.save_credential(
+                    provider="REVOLUT_X",
+                    api_key="revx-key",
+                    secret_key=_generate_ed25519_pem(),
+                    extra_config={"maker_fee_pct": invalid_fee},
+                )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 import os
 import threading
 import time
@@ -454,15 +455,24 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 if raw_fee is None or str(raw_fee).strip() == "":
                     sanitized[field_name] = None
                     continue
+                if isinstance(raw_fee, bool):
+                    raise ValueError(
+                        f"Invalid numeric value for '{field_name}'."
+                    )
+                cleaned_fee = str(raw_fee).strip()
                 try:
-                    numeric_fee = float(raw_fee)
-                except (TypeError, ValueError) as exc:
+                    numeric_fee = Decimal(cleaned_fee)
+                except (InvalidOperation, ValueError, TypeError) as exc:
                     raise ValueError(
                         f"Invalid numeric value for '{field_name}'."
                     ) from exc
+                if not numeric_fee.is_finite():
+                    raise ValueError(
+                        f"'{field_name}' must be a finite number."
+                    )
                 if numeric_fee < 0:
                     raise ValueError(f"'{field_name}' cannot be negative.")
-                sanitized[field_name] = str(raw_fee).strip()
+                sanitized[field_name] = cleaned_fee
         return sanitized
 
     def delete_credential(self, provider: str) -> bool:

@@ -40,11 +40,21 @@ class CredentialCipher(ApplicationLoggingMixin):
             )
             return Fernet(derived)
 
+    def _is_valid_ciphertext(self, value: str) -> bool:
+        if self._fernet is None or not value.startswith(self.ENCRYPTED_PREFIX):
+            return False
+        token = value[len(self.ENCRYPTED_PREFIX):]
+        try:
+            self._fernet.decrypt(token.encode("utf-8"))
+            return True
+        except InvalidToken:
+            return False
+
     def encrypt(self, value: Optional[str]) -> Optional[str]:
         """Encrypt a plaintext string when cipher is enabled."""
-        if value is None or value == "":
+        if value is None or value == "" or self._fernet is None:
             return value
-        if value.startswith(self.ENCRYPTED_PREFIX) or self._fernet is None:
+        if self._is_valid_ciphertext(value):
             return value
         token = self._fernet.encrypt(value.encode("utf-8")).decode("utf-8")
         return f"{self.ENCRYPTED_PREFIX}{token}"
