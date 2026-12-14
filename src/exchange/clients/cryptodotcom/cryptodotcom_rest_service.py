@@ -60,20 +60,28 @@ class CryptoDotComRestService(ExchangeRestService):
         return self._provider.upper()
 
     def execute(self, builder: CryptoDotComRestBuilder) -> R:
+        if not isinstance(builder, CryptoDotComRestBuilder):
+            raise ValueError("Invalid builder type for CryptoDotComRestService")
+
+        endpoint = builder.get_endpoint()
+        is_private = bool(endpoint.private) if endpoint is not None else False
+
         with self._lock:
             api_key = self._api_key
             secret_key = self._secret_key
             base_url = self._base_url
 
-        if api_key and secret_key:
+        if is_private:
+            if not api_key or not secret_key:
+                raise ValueError(
+                    "Crypto.com private API credentials are not configured."
+                )
             builder.sign(api_key, secret_key)
 
-            request = builder.build_request(base_url)
-            response_data = RequestHelper.execute_request(request)
-            mapper = builder.mapper()
-            return mapper.map(response_data) if mapper else response_data
-
-        raise ValueError("Invalid builder type for CryptoDotComRestService")
+        request = builder.build_request(base_url)
+        response_data = RequestHelper.execute_request(request)
+        mapper = builder.mapper()
+        return mapper.map(response_data) if mapper else response_data
 
     def builder(self) -> CryptoDotComRestBuilder:
         return CryptoDotComRestBuilder()

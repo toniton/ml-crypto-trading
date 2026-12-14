@@ -310,7 +310,6 @@ class RevolutXRestBuilder(ExchangeRestBuilder[T, R]):
         limit_config: dict[str, Any] = {
             "base_size": str(quantity),
             "price": str(price),
-            "time_in_force": str(meta.get("time_in_force") or "gtc").lower(),
         }
         exec_instructions = meta.get("execution_instructions")
         if exec_instructions:

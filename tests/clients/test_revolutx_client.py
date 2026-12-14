@@ -292,6 +292,7 @@ class TestRevolutXRestService(unittest.TestCase):
         assert sent_body["client_order_id"] == "client-100"
         assert sent_body["symbol"] == "BTC-USD"
         assert sent_body["order_configuration"]["limit"]["base_size"] == "0.01"
+        assert "time_in_force" not in sent_body["order_configuration"]["limit"]
 
         mock_exec.return_value = {
             "data": {
@@ -853,3 +854,24 @@ class TestRevolutXWebSocketService(unittest.IsolatedAsyncioTestCase):
         assert thread_exceptions == []
         assert service._loop is None
         assert service._shutdown_event is None
+
+    def test_unsubscribe_cancels_task_via_call_soon_threadsafe(self) -> None:
+        service = self._build_service()
+        builder = service.builder().account_balance()
+        sub_data = builder.get_subscription_data()
+        sub_id = builder.key
+        assert sub_id is not None
+
+        mock_loop = MagicMock()
+        mock_loop.is_running.return_value = True
+        mock_task = MagicMock()
+        service._loop = mock_loop
+        service._subscriptions[sub_id] = sub_data
+        service._tasks[sub_id] = mock_task
+
+        service.unsubscribe(builder)
+
+        mock_loop.call_soon_threadsafe.assert_called_once_with(mock_task.cancel)
+        mock_task.cancel.assert_not_called()
+        assert sub_id not in service._tasks
+        assert sub_id not in service._subscriptions

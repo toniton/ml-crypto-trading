@@ -744,9 +744,13 @@ class RevolutXWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin
                     self._send_ws_frame(active_ws, frame), self._loop
                 )
 
-        if sub_id in self._tasks:
-            self._tasks[sub_id].cancel()
-            del self._tasks[sub_id]
+        task = self._tasks.pop(sub_id, None)
+        if task is not None:
+            loop = self._loop
+            if loop and loop.is_running():
+                loop.call_soon_threadsafe(task.cancel)
+            else:
+                task.cancel()
         if sub_id in self._subscriptions:
             del self._subscriptions[sub_id]
             self.app_logger.info(
