@@ -4,12 +4,33 @@ from src.agent.portfolio_insights.models import PortfolioQueryIntent
 from src.agent.portfolio_insights.state import PortfolioInsightsState
 from src.agent.runtime.system_context import format_machine_snapshot
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.llm.tools.portfolio_summary_tool import PortfolioSummaryTool
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 
 
 class FetchPortfolioDataNode(ApplicationLoggingMixin):
     def __init__(self, llm: LlmAdapter):
         self._llm = llm
+
+    @staticmethod
+    def _resolve_target_exchanges(
+        intent: PortfolioQueryIntent,
+        portfolio_tool: object,
+    ) -> list[str]:
+        """Resolve which exchanges to query when no explicit exchange is given."""
+        if intent.exchange:
+            return [intent.exchange]
+        if (
+            isinstance(portfolio_tool, PortfolioSummaryTool)
+            and portfolio_tool.portfolio_risk_manager.portfolios
+        ):
+            return list(
+                dict.fromkeys(
+                    exchange
+                    for exchange, _ in portfolio_tool.portfolio_risk_manager.portfolios
+                )
+            )
+        return ["CRYPTO_DOT_COM"]
 
     def __call__(self, state: PortfolioInsightsState) -> dict:  # pylint: disable=too-many-locals,too-many-branches
         raw_intent = state.get("portfolio_query")
@@ -18,7 +39,8 @@ class FetchPortfolioDataNode(ApplicationLoggingMixin):
         results: list[str] = []
 
         exchange_tool = self._llm.get_tool("exchange_read_api") or self._llm.get_tool("exchange_read")
-        target_exchanges = [intent.exchange] if intent.exchange else ["CRYPTO_DOT_COM"]
+        portfolio_tool = self._llm.get_tool("portfolio_summary")
+        target_exchanges = self._resolve_target_exchanges(intent, portfolio_tool)
         is_missing_asset_query = "doge_usd" in prompt_lower
 
         # 1. Fetch authoritative live exchange balances
@@ -45,7 +67,6 @@ class FetchPortfolioDataNode(ApplicationLoggingMixin):
                         self.app_logger.error(f"Error fetching exchange ticker: {exc}")
 
         # 2. Fetch risk manager quote portfolio summary
-        portfolio_tool = self._llm.get_tool("portfolio_summary")
         if portfolio_tool is not None:
             try:
                 tool_args = {}

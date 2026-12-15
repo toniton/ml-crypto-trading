@@ -64,6 +64,7 @@ Git-like content-addressable history tracking for all configuration changes with
 
 ### Supported Exchanges
 - [Crypto.com Exchange](https://crypto.com/exchange)
+- [Revolut X](https://www.revolut.com/revolut-x/) (native Ed25519 REST & WebSocket)
 - CCXT-compatible exchanges (e.g. Binance)
 - In-memory Simulated Client for paper trading and backtesting
 

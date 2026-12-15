@@ -44,6 +44,18 @@ class CredentialsStep(BaseStep):
             context.credentials.binance_key = prompt_text("Binance API Key")
             context.credentials.binance_secret = prompt_password("Binance Secret Key")
 
+        wants_revolut_x = prompt_confirm("Configure Revolut X API keys?", default=False)
+        if wants_revolut_x:
+            context.credentials.revolut_x_key = prompt_text("Revolut X API Key")
+            context.credentials.revolut_x_secret_key_path = prompt_text(
+                "Revolut X Ed25519 Private Key PEM Path (optional, press Enter to skip)",
+                default="",
+            )
+            context.credentials.revolut_x_region = prompt_text(
+                "Revolut X Region (optional, e.g. EEA or UK, press Enter to skip)",
+                default="",
+            )
+
     def _configure_llm_keys(self, context: InstallerContext) -> None:
         console.info("Configuring LLM Providers (for AI trading insights & benchmark testing):")
         wants_llm = prompt_confirm("Configure AI / LLM API keys now?", default=False)

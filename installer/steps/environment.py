@@ -97,20 +97,21 @@ class EnvironmentStep(BaseStep):
             var_map["POSTGRES_DATABASE"] = db_val
 
         creds = context.credentials
-        if creds.crypto_dot_com_key:
-            var_map["CRYPTO_DOT_COM__API_KEY"] = creds.crypto_dot_com_key
-        if creds.crypto_dot_com_secret:
-            var_map["CRYPTO_DOT_COM__SECRET_KEY"] = creds.crypto_dot_com_secret
-        if creds.binance_key:
-            var_map["CCXT_PROVIDERS__BINANCE__API_KEY"] = creds.binance_key
-        if creds.binance_secret:
-            var_map["CCXT_PROVIDERS__BINANCE__SECRET_KEY"] = creds.binance_secret
-        if creds.deepseek_key:
-            var_map["LLM_PROVIDER__DEEPSEEK__API_KEY"] = creds.deepseek_key
-        if creds.gemini_key:
-            var_map["LLM_PROVIDER__GEMINI__API_KEY"] = creds.gemini_key
-        if creds.groq_key:
-            var_map["LLM_PROVIDER__GROQ__API_KEY"] = creds.groq_key
+        credential_env_pairs = (
+            ("CRYPTO_DOT_COM__API_KEY", creds.crypto_dot_com_key),
+            ("CRYPTO_DOT_COM__SECRET_KEY", creds.crypto_dot_com_secret),
+            ("CCXT_PROVIDERS__BINANCE__API_KEY", creds.binance_key),
+            ("CCXT_PROVIDERS__BINANCE__SECRET_KEY", creds.binance_secret),
+            ("REVOLUT_X__API_KEY", creds.revolut_x_key),
+            ("REVOLUT_X__SECRET_KEY_PATH", creds.revolut_x_secret_key_path),
+            ("REVOLUT_X__REGION", creds.revolut_x_region),
+            ("LLM_PROVIDER__DEEPSEEK__API_KEY", creds.deepseek_key),
+            ("LLM_PROVIDER__GEMINI__API_KEY", creds.gemini_key),
+            ("LLM_PROVIDER__GROQ__API_KEY", creds.groq_key),
+        )
+        for env_key, env_value in credential_env_pairs:
+            if env_value:
+                var_map[env_key] = env_value
 
         return var_map
 
