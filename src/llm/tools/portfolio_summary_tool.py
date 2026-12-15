@@ -18,7 +18,10 @@ class PortfolioSummaryInput(BaseModel):
     )
     exchange: Optional[str] = Field(
         default=None,
-        description="Filter by specific exchange (e.g. 'CRYPTO_DOT_COM', 'BINANCE'). None for all exchanges.",
+        description=(
+            "Filter by specific exchange (e.g. 'CRYPTO_DOT_COM', 'REVOLUT_X', "
+            "'CCXT_BINANCE'). None for all exchanges."
+        ),
     )
 
 

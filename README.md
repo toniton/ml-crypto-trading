@@ -117,7 +117,7 @@ flowchart TD
     end
 
     subgraph Infrastructure["Infrastructure & Persistence"]
-        EXCHANGE["Exchanges (Crypto.com, CCXT, Paper)"]
+        EXCHANGE["Exchanges (Crypto.com, Revolut X, CCXT, Paper)"]
         STORAGE["PostgreSQL / VCS History / Datasets"]
         TELEMETRY["Observability & Metrics Collectors"]
     end

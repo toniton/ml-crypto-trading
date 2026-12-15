@@ -15,7 +15,10 @@ class PortfolioQueryIntent(BaseModel):
     )
     exchange: Optional[str] = Field(
         default=None,
-        description="Specific exchange to analyze (e.g., 'CRYPTO_DOT_COM', 'BINANCE'). None for all exchanges.",
+        description=(
+            "Specific exchange to analyze (e.g., 'CRYPTO_DOT_COM', 'REVOLUT_X', "
+            "'CCXT_BINANCE'). None for all exchanges."
+        ),
     )
     target_asset: Optional[str] = Field(
         default=None,

@@ -141,3 +141,37 @@ def test_environment_step_preserves_existing_credential_encryption_key(tmp_path)
 
     env_content = env_file.read_text(encoding="utf-8")
     assert f"CREDENTIAL_ENCRYPTION_KEY={existing_key}" in env_content
+
+
+def test_environment_step_writes_revolut_x_variables_when_configured(tmp_path):
+    context = InstallerContext(
+        project_root=tmp_path,
+        venv_dir=tmp_path / "venv",
+        interactive=False,
+    )
+    context.credentials.revolut_x_key = "revx-key-123"
+    context.credentials.revolut_x_secret_key_path = "/tmp/revx_private.pem"
+    context.credentials.revolut_x_region = "EEA"
+
+    step = EnvironmentStep()
+    step.run(context)
+
+    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "REVOLUT_X__API_KEY=revx-key-123" in env_content
+    assert "REVOLUT_X__SECRET_KEY_PATH=/tmp/revx_private.pem" in env_content
+    assert "REVOLUT_X__REGION=EEA" in env_content
+
+
+def test_environment_step_omits_revolut_x_variables_when_empty(tmp_path):
+    context = InstallerContext(
+        project_root=tmp_path,
+        venv_dir=tmp_path / "venv",
+        interactive=False,
+    )
+    step = EnvironmentStep()
+    step.run(context)
+
+    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "REVOLUT_X__API_KEY=" not in env_content
+    assert "REVOLUT_X__SECRET_KEY_PATH=" not in env_content
+    assert "REVOLUT_X__REGION=" not in env_content

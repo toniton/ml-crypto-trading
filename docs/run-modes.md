@@ -87,7 +87,7 @@ docker run -v $PWD:/workspace toniton/ml-crypto-trading \
 
 ### 2.3 🚀 Live Trading (Real Exchange)
 
-Live trading connects directly to configured exchanges (e.g. Crypto.com Native API or CCXT-supported exchanges), evaluating consensus rules and dispatching real order executions. It starts the integrated FastAPI server and WebSocket telemetry streams by default.
+Live trading connects directly to configured exchanges (e.g. Crypto.com Native API, Revolut X Native API, or CCXT-supported exchanges), evaluating consensus rules and dispatching real order executions. It starts the integrated FastAPI server and WebSocket telemetry streams by default.
 
 > [!WARNING]
 > Real capital is placed at risk. Ensure credentials, position sizing formulas, and max drawdown protection limits are thoroughly verified in simulation before running live.

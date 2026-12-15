@@ -80,6 +80,31 @@ class TestFetchPortfolioDataNode:
         assert "Total Mark-to-Market Equity: $11000 USD" in portfolio_data
         assert "Available Cash:             $1500 USD" in portfolio_data
 
+    def test_fetch_resolves_revolut_x_from_portfolio_when_exchange_omitted(self):
+        risk_mgr = PortfolioRiskManager(
+            max_portfolio_drawdown=Decimal("10.0"),
+            max_asset_concentration=Decimal("50.0"),
+        )
+        portfolio = risk_mgr.get_portfolio("REVOLUT_X", "USD")
+        portfolio.update_cash(Decimal("1000.00"))
+        summary_tool = PortfolioSummaryTool(portfolio_risk_manager=risk_mgr)
+        exchange_tool = MagicMock()
+        exchange_tool.invoke.return_value = "USD: 1000.00"
+        llm = _mock_llm(
+            tools={
+                "portfolio_summary": summary_tool,
+                "exchange_read_api": exchange_tool,
+            }
+        )
+
+        node = FetchPortfolioDataNode(llm)
+        result = node({"portfolio_query": PortfolioQueryIntent(quote_currency="USD")})
+
+        exchange_tool.invoke.assert_called_once_with(
+            {"operation": "get_balances", "exchange": "REVOLUT_X"}
+        )
+        assert "USD: 1000.00" in result["portfolio_data"]
+
     def test_fetch_when_tools_unavailable(self):
         llm = _mock_llm(tools={})
         node = FetchPortfolioDataNode(llm)
