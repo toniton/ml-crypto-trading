@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import re
 from abc import ABC
-from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Type, TypeVar
+from typing import Any, AsyncIterator, Dict, Iterator, List, Mapping, Optional, Type, TypeVar
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.ai import ToolCall
@@ -12,6 +14,8 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ValidationError
 
 from src.core.interfaces.llm_adapter import ChatTurn, LlmAdapter
+from src.entities.llm_token_budget import ExtractedTokenUsage
+from src.llm.provider_usage_mapper import ProviderUsageMapper
 
 Structured = TypeVar("Structured", bound=BaseModel)
 
@@ -45,14 +49,56 @@ class BaseLangChainAdapter(LlmAdapter, ABC):
     USER_AGENT: str = "rio-trading-agent/1.0"
     USER_AGENT_HEADER: str = "User-Agent"
     DEFAULT_TIMEOUT: float = 60.0
+    _USAGE_COLLECTOR: ContextVar[Optional[List[ExtractedTokenUsage]]] = ContextVar(
+        "base_langchain_usage_collector",
+        default=None,
+    )
 
-    def __init__(self, max_turns: int = 5, system_prompt: str | None = None):
+    def __init__(
+            self,
+            max_turns: int = 5,
+            system_prompt: str | None = None,
+            provider_name: str = "",
+    ):
         self._tool_lookup: Dict[str, BaseTool] = {}
         self._model: Any = None
         self._bound_model: Any = None
         self._max_turns = max_turns
         self._system_prompt = system_prompt or SYSTEM_PROMPT
+        self._provider_name = provider_name
         self._preferred_structured_method: Optional[str] = None
+
+    @classmethod
+    @contextmanager
+    def collect_usage(cls) -> Iterator[List[ExtractedTokenUsage]]:
+        """Capture per-turn usage snapshots emitted within the current execution scope."""
+        collected: List[ExtractedTokenUsage] = []
+        token = cls._USAGE_COLLECTOR.set(collected)
+        try:
+            yield collected
+        finally:
+            cls._USAGE_COLLECTOR.reset(token)
+
+    def _record_turn_usage(
+            self,
+            response: Any,
+            prompt_text: str = "",
+            completion_text: str = "",
+    ) -> None:
+        collector = self._USAGE_COLLECTOR.get()
+        if collector is None:
+            return
+        usage = ProviderUsageMapper.extract(
+            provider=self._provider_name,
+            response=response,
+            prompt_text=prompt_text,
+            completion_text=completion_text,
+        )
+        collector.append(usage)
+
+    @staticmethod
+    def _messages_text(messages: list[BaseMessage]) -> str:
+        return "\n".join(str(m.content) for m in messages if m.content is not None)
 
     @property
     def system_prompt(self) -> str:
@@ -173,6 +219,15 @@ class BaseLangChainAdapter(LlmAdapter, ABC):
 
         for _turn in range(self._max_turns):
             response = active_model.invoke(messages)
+            try:
+                resp_text = self._extract_text_content(response.content)
+            except AttributeError:
+                resp_text = ""
+            self._record_turn_usage(
+                response,
+                prompt_text=self._messages_text(messages),
+                completion_text=resp_text,
+            )
 
             try:
                 tool_calls = response.tool_calls
@@ -183,10 +238,62 @@ class BaseLangChainAdapter(LlmAdapter, ABC):
                 messages.append(response)
                 self._execute_tool_calls(tool_calls, messages)
                 continue
-            return self._strip_thinking_tags(self._extract_text_content(response.content))
+            return self._strip_thinking_tags(resp_text)
 
         final_response = active_model.invoke(messages)
-        return self._strip_thinking_tags(self._extract_text_content(final_response.content))
+        try:
+            final_text = self._extract_text_content(final_response.content)
+        except AttributeError:
+            final_text = ""
+        self._record_turn_usage(
+            final_response,
+            prompt_text=self._messages_text(messages),
+            completion_text=final_text,
+        )
+        return self._strip_thinking_tags(final_text)
+
+    def _invoke_structured_method(
+            self,
+            schema: Type[Structured],
+            method: str,
+            messages: list[BaseMessage],
+            prompt_snapshot: str,
+    ) -> Structured:
+        try:
+            structured_model = self._model.with_structured_output(
+                schema,
+                method=method,
+                include_raw=True,
+            )
+            raw_envelope = structured_model.invoke(messages)
+            if isinstance(raw_envelope, Mapping) and "parsed" in raw_envelope:
+                raw_msg = raw_envelope.get("raw")
+                parsed_obj = raw_envelope.get("parsed")
+                parsing_error = raw_envelope.get("parsing_error")
+                self._record_turn_usage(
+                    raw_msg,
+                    prompt_text=prompt_snapshot,
+                    completion_text=str(parsed_obj or ""),
+                )
+                if parsing_error is not None:
+                    raise parsing_error
+                result = parsed_obj
+            else:
+                result = raw_envelope
+                self._record_turn_usage(
+                    None,
+                    prompt_text=prompt_snapshot,
+                    completion_text=str(result),
+                )
+        except TypeError:
+            structured_model = self._model.with_structured_output(schema, method=method)
+            result = structured_model.invoke(messages)
+            self._record_turn_usage(
+                result,
+                prompt_text=prompt_snapshot,
+                completion_text=str(result),
+            )
+        return self._coerce_structured_result(schema, result)
 
     def generate_structured(self, schema: Type[Structured], prompt: str, system_prompt: str) -> Structured:
         messages: list[BaseMessage] = [
@@ -207,11 +314,12 @@ class BaseLangChainAdapter(LlmAdapter, ABC):
             methods_to_try.remove(self._preferred_structured_method)
             methods_to_try.insert(0, self._preferred_structured_method)
 
+        prompt_snapshot = self._messages_text(messages)
         for method in methods_to_try:
             try:
-                structured_model = self._model.with_structured_output(schema, method=method)
-                result = structured_model.invoke(messages)
-                coerced = self._coerce_structured_result(schema, result)
+                coerced = self._invoke_structured_method(
+                    schema, method, messages, prompt_snapshot
+                )
                 self._preferred_structured_method = method
                 return coerced
             except Exception as exc:  # pylint: disable=broad-except
@@ -265,8 +373,19 @@ class BaseLangChainAdapter(LlmAdapter, ABC):
             "Do not include any markdown, prose, or commentary.\n\n"
             f"SCHEMA:\n{schema.model_json_schema()}\n\n{prompt}"
         )
-        result = self._model.invoke(
-            [SystemMessage(content=system_prompt), HumanMessage(content=json_prompt)]
+        req_messages: list[BaseMessage] = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=json_prompt),
+        ]
+        result = self._model.invoke(req_messages)
+        try:
+            resp_text = self._extract_text_content(result.content)
+        except AttributeError:
+            resp_text = str(result)
+        self._record_turn_usage(
+            result,
+            prompt_text=self._messages_text(req_messages),
+            completion_text=resp_text,
         )
         return self._parse_json_fallback(schema, result)
 
@@ -355,15 +474,25 @@ class BaseLangChainAdapter(LlmAdapter, ABC):
 
         for _turn in range(self._max_turns):
             accumulated: Any = None
-            async for chunk in self._bound_model.astream(messages):
-                try:
-                    chunk_content = chunk.content
-                except AttributeError:
-                    chunk_content = None
-                text_chunk = self._extract_text_content(chunk_content)
-                if text_chunk:
-                    yield text_chunk
-                accumulated = chunk if accumulated is None else accumulated + chunk
+            emitted_chunks: list[str] = []
+            prompt_snapshot = self._messages_text(messages)
+            try:
+                async for chunk in self._bound_model.astream(messages):
+                    try:
+                        chunk_content = chunk.content
+                    except AttributeError:
+                        chunk_content = None
+                    text_chunk = self._extract_text_content(chunk_content)
+                    if text_chunk:
+                        emitted_chunks.append(text_chunk)
+                        yield text_chunk
+                    accumulated = chunk if accumulated is None else accumulated + chunk
+            finally:
+                self._record_turn_usage(
+                    accumulated,
+                    prompt_text=prompt_snapshot,
+                    completion_text="".join(emitted_chunks),
+                )
 
             try:
                 tool_calls = accumulated.tool_calls

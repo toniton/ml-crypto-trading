@@ -10,7 +10,7 @@ from src.core.interfaces.llm_adapter import ChatTurn
 
 
 RESERVED_AGENT_SESSION_ID = "agent:system"
-RESERVED_AGENT_SESSION_TITLE = "Agent Feed"
+RESERVED_AGENT_SESSION_TITLE = "AI Agent Feed"
 
 
 class ReservedSessionDeletionError(ValueError):

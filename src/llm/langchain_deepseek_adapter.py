@@ -12,7 +12,7 @@ DEFAULT_API_BASE = "https://api.deepseek.com/v1"
 
 
 class LangChainDeepSeekAdapter(BaseLangChainAdapter, LlmAdapter):
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             model_name: str,
             api_key: str,
@@ -22,9 +22,15 @@ class LangChainDeepSeekAdapter(BaseLangChainAdapter, LlmAdapter):
             max_turns: int = 5,
             system_prompt: str | None = None,
             max_retries: int = 2,
+            max_tokens: Optional[int] = None,
     ):
-        super().__init__(max_turns=max_turns, system_prompt=system_prompt)
+        super().__init__(
+            max_turns=max_turns,
+            system_prompt=system_prompt,
+            provider_name="deepseek",
+        )
         request_timeout = timeout if timeout is not None else 60.0
+        extra_kwargs = {"max_tokens": max_tokens} if max_tokens is not None else {}
         self._model = ChatDeepSeek(
             model=model_name,
             api_key=api_key if not isinstance(api_key, SecretStr) else api_key.get_secret_value(),
@@ -32,5 +38,7 @@ class LangChainDeepSeekAdapter(BaseLangChainAdapter, LlmAdapter):
             temperature=temperature,
             request_timeout=request_timeout,
             max_retries=max_retries,
+            stream_usage=True,
+            **extra_kwargs,
         )
         self._bound_model = self._model

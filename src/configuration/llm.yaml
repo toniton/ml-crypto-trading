@@ -11,6 +11,10 @@ models:
     capabilities: ["tools", "reasoning"]
     requires_api_key: true
     default: true
+    pricing:
+      input_cost_per_1m: "0.20"
+      output_cost_per_1m: "0.60"
+      pricing_version: "2026-12"
 
   - id: "groq-gpt"
     name: "Groq GPT 3.5 (Fast)"
@@ -21,6 +25,10 @@ models:
     capabilities: [ "tools", "reasoning" ]
     requires_api_key: true
     default: true
+    pricing:
+      input_cost_per_1m: "0.15"
+      output_cost_per_1m: "0.60"
+      pricing_version: "2026-12"
   - id: "gemini-3-flash"
     name: "Google Gemini 3 Flash"
     provider: "gemini"
@@ -30,6 +38,11 @@ models:
     capabilities: ["tools", "reasoning"]
     requires_api_key: true
     default: false
+    pricing:
+      input_cost_per_1m: "0.30"
+      output_cost_per_1m: "1.20"
+      cached_input_cost_per_1m: "0.075"
+      pricing_version: "2026-12"
 
   - id: "gemini-3.5-flash-lite"
     name: "Google Gemini 3.5 Flash Lite"
@@ -40,6 +53,11 @@ models:
     capabilities: ["tools", "reasoning"]
     requires_api_key: true
     default: false
+    pricing:
+      input_cost_per_1m: "0.10"
+      output_cost_per_1m: "0.40"
+      cached_input_cost_per_1m: "0.025"
+      pricing_version: "2026-12"
 
   - id: "deepseek-chat"
     name: "DeepSeek V3"
@@ -50,6 +68,11 @@ models:
     capabilities: ["tools", "reasoning"]
     requires_api_key: true
     default: false
+    pricing:
+      input_cost_per_1m: "0.27"
+      output_cost_per_1m: "1.10"
+      cached_input_cost_per_1m: "0.07"
+      pricing_version: "2026-12"
 
   - id: "opencode-zen"
     name: "OpenCode Go (DeepSeek V4 Pro)"
@@ -61,6 +84,11 @@ models:
     capabilities: ["tools", "reasoning"]
     requires_api_key: true
     default: false
+    pricing:
+      input_cost_per_1m: "0.50"
+      output_cost_per_1m: "1.50"
+      cached_input_cost_per_1m: "0.125"
+      pricing_version: "2026-12"
 
   - id: "ollama-local"
     name: "Ollama Llama 3.2 (Local)"
@@ -73,6 +101,12 @@ models:
     capabilities: ["tools"]
     requires_api_key: false
     default: false
+    pricing:
+      input_cost_per_1m: "0.00"
+      output_cost_per_1m: "0.00"
+      pricing_version: "2026-12"
+    default_budget:
+      policy_mode: "unlimited"
 
 tools:
   bot_tools:
