@@ -25,6 +25,7 @@ from src.core.interfaces.conversation_store import RESERVED_AGENT_SESSION_ID
 from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.event_bus import EventBus
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.core.llm_call_context import LlmCallContext
 from src.core.severity import Severity
 from src.database.repositories.providers.postgres_runtime_incident_repository import (
     PostgresRuntimeIncidentRepository,
@@ -84,7 +85,15 @@ class RuntimeDebugService(ApplicationLoggingMixin):
         self.app_logger.info(f"Starting investigation for incident: {incident_id}")
         self.set_incident_status(incident_id, IncidentStatus.INVESTIGATING)
 
-        result = self._graph.invoke({"incident_id": incident_id})
+        with LlmCallContext.scope(
+            caller_source="runtime_debug",
+            agent_name="runtime_debug",
+            workflow="incident_diagnosis",
+            operation="structured",
+            required_capabilities=("tools", "reasoning"),
+            critical=True,
+        ):
+            result = self._graph.invoke({"incident_id": incident_id})
         diagnosis: Optional[DebugDiagnosis] = result.get("diagnosis")
         suggestion: Optional[DebugSuggestion] = result.get("suggestion")
         presentation: Optional[RuntimeDebugPresentation] = result.get("presentation")
