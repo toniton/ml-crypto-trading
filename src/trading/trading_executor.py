@@ -318,7 +318,9 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
             try:
                 self._process_buy_asset(asset)
             except Exception as exc:  # pylint: disable=broad-except
-                self.app_logger.error(f"Error processing asset {asset}: {exc}", exc_info=True)
+                self.app_logger.error(
+                    "Error processing asset %s: %s", asset.ticker_symbol, exc, exc_info=True
+                )
 
     def _process_buy_asset(self, asset: Asset) -> None:
         if self.session_manager and self.session_manager.get_trading_context(asset.key) is None:
@@ -658,7 +660,9 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
             try:
                 self._process_sell_asset(asset)
             except Exception as exc:  # pylint: disable=broad-except
-                self.app_logger.error(f"Error finalizing asset {asset}: {exc}", exc_info=True)
+                self.app_logger.error(
+                    "Error finalizing asset %s: %s", asset.ticker_symbol, exc, exc_info=True
+                )
         self.app_logger.debug("Check unclosed orders completed")
 
     def _process_sell_asset(self, asset: Asset) -> None:

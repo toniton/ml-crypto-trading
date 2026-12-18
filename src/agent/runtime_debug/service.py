@@ -506,10 +506,10 @@ class RuntimeDebugService(ApplicationLoggingMixin):
                 offset=offset,
             )
 
-    def list_active_incidents(self) -> List[RuntimeIncident]:
+    def list_active_incidents(self, limit: int = 100, offset: int = 0) -> List[RuntimeIncident]:
         with self._database_manager.get_unit_of_work() as uow:
             repo = uow.get_repository(PostgresRuntimeIncidentRepository)
-            return repo.list_active_incidents()
+            return repo.list_active_incidents(limit=limit, offset=offset)
 
     def set_incident_status(self, incident_id: str, status: IncidentStatus, notes: Optional[str] = None) -> None:
         with self._database_manager.get_unit_of_work() as uow:

@@ -8,6 +8,9 @@ from api.interfaces.candle import Candle
 from api.interfaces.market_data import MarketData
 from api.interfaces.order import Order
 from api.interfaces.timeframe import Timeframe
+from src.core.interfaces.exchange_health_reporter import (
+    ExchangeHealthReporterInterface,
+)
 from src.core.interfaces.exchange_websocket_builder import ExchangeWebSocketBuilder
 from src.core.interfaces.exchange_websocket_service import ExchangeWebSocketService
 from src.core.interfaces.subscription_data import SubscriptionVisibility
@@ -17,12 +20,17 @@ from src.metrics.collectors.exchange_metrics_collector import ExchangeMetricsCol
 
 
 class WebSocketManager(WebSocketRegistry, ApplicationLoggingMixin):
-    def __init__(self, metrics_collector: Optional[ExchangeMetricsCollector] = None):
+    def __init__(
+            self,
+            metrics_collector: Optional[ExchangeMetricsCollector] = None,
+            health_reporter: Optional[ExchangeHealthReporterInterface] = None,
+    ):
         super().__init__()
         self._lock = threading.Lock()
         self._subscriptions: dict[str, dict[str, tuple[ExchangeWebSocketBuilder, Callable]]] = {}
         self._on_reconnect: Callable | None = None
         self._metrics_collector = metrics_collector
+        self._health_reporter = health_reporter
 
     def set_reconnect_callback(self, callback: Callable) -> None:
         def on_reconnect_wrapper(*args, **kwargs):
@@ -43,11 +51,20 @@ class WebSocketManager(WebSocketRegistry, ApplicationLoggingMixin):
             service = self.get_service(service_name)
             service.set_reconnect_callback(self._on_reconnect)
             service.set_error_callback(self._handle_service_error)
+            service.set_auth_result_callback(self._handle_auth_result)
             service.connect(self._handle_incoming_message)
 
     def _handle_service_error(self, exchange: str, operation: str, error_type: str):
         if self._metrics_collector:
             self._metrics_collector.record_websocket_error(exchange, operation, error_type)
+
+    def _handle_auth_result(
+            self, exchange: str, authenticated: bool, code: int, message: str
+    ) -> None:
+        if self._health_reporter is not None:
+            self._health_reporter.report_websocket_auth_result(
+                exchange, authenticated, code=code, message=message
+            )
 
     def _handle_incoming_message(self, exchange: str, visibility: SubscriptionVisibility, data: dict):
         if self._metrics_collector:

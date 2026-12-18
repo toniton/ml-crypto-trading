@@ -8,7 +8,12 @@ from src.trading.accounts.account_manager import AccountManager
 from src.trading.consensus.consensus_manager import ConsensusManager
 from src.trading.decision.decision_manager import DecisionManager
 from src.trading.fees.fees_manager import FeesManager
-from src.trading.health import HealthMonitor, RecoveryConfig, TradingHealthState
+from src.trading.health import (
+    ExchangeHealthReporter,
+    HealthMonitor,
+    RecoveryConfig,
+    TradingHealthState,
+)
 from src.trading.managers.manager_container import ManagerContainer
 from src.trading.markets.market_data_manager import MarketDataManager
 from src.trading.orders.order_manager import OrderManager
@@ -44,11 +49,22 @@ class ManagerFactory:
         collector = metrics_collector or (
             ExchangeMetricsCollector(metric_service) if metric_service else None
         )
+        health_reporter = (
+            None
+            if is_simulated
+            else ExchangeHealthReporter(
+                health_monitor=health_monitor, event_bus=event_bus
+            )
+        )
         websocket_manager = ClientFactory.create_websocket_manager(
-            is_simulated, metrics_collector=collector
+            is_simulated,
+            metrics_collector=collector,
+            health_reporter=health_reporter,
         )
         rest_manager = ClientFactory.create_rest_manager(
-            is_simulated, metrics_collector=collector
+            is_simulated,
+            metrics_collector=collector,
+            health_reporter=health_reporter,
         )
         session_manager = SessionManager(event_bus=event_bus, config_vcs=config_vcs)
         order_manager = OrderManager(

@@ -129,4 +129,29 @@ def create_exchange_router(
                 detail=f"Connection test failed for '{req.provider}'.",
             ) from exc
 
+    @router.get("/{provider}/instruments/{symbol}")
+    async def validate_exchange_instrument_endpoint(provider: str, symbol: str):
+        try:
+            return await asyncio.to_thread(
+                credential_manager.validate_instrument,
+                provider,
+                symbol,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        except Exception as exc:
+            logger.error(
+                "Instrument validation failed for '%s' on '%s': %s",
+                symbol,
+                provider,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Instrument validation failed for '{provider}'.",
+            ) from exc
+
     return router
