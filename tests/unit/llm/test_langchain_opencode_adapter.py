@@ -44,6 +44,7 @@ class TestLangChainOpenCodeAdapter(unittest.TestCase):
             temperature=0.0,
             request_timeout=BaseLangChainAdapter.DEFAULT_TIMEOUT,
             max_retries=2,
+            stream_usage=True,
             default_headers={
                 LangChainOpenCodeAdapter.SESSION_HEADER: "sess-1",
                 BaseLangChainAdapter.USER_AGENT_HEADER: BaseLangChainAdapter.USER_AGENT,
@@ -68,6 +69,7 @@ class TestLangChainOpenCodeAdapter(unittest.TestCase):
             temperature=0.0,
             request_timeout=30.0,
             max_retries=2,
+            stream_usage=True,
             default_headers={
                 LangChainOpenCodeAdapter.SESSION_HEADER: "sess-2",
                 BaseLangChainAdapter.USER_AGENT_HEADER: BaseLangChainAdapter.USER_AGENT,
