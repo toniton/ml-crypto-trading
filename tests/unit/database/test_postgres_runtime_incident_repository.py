@@ -149,3 +149,38 @@ def test_update_diagnosis_and_suggestion():
     fetched_after_sugg = repo.get(str(incident.id))
     assert fetched_after_sugg.status == IncidentStatus.SUGGESTION_READY
     assert fetched_after_sugg.suggestion.summary == "Fix lot size"
+
+
+def test_list_active_incidents_paginated_and_excludes_error_events():
+    session = setup_in_memory_db()
+    repo = PostgresRuntimeIncidentRepository(database_session=session)
+
+    for idx in range(3):
+        inc = RuntimeIncident(
+            id=uuid4(),
+            fingerprint=f"fp-page-{idx}",
+            status=IncidentStatus.DETECTED,
+            category=ErrorCategory.EXCHANGE_VALIDATION,
+            severity=Severity.CRITICAL,
+            component="trading.orders.order_manager",
+        )
+        repo.save(inc)
+        repo.add_error_event(
+            RuntimeErrorEvent(
+                id=uuid4(),
+                incident_id=inc.id,
+                severity=Severity.CRITICAL,
+                component="trading.orders.order_manager",
+                error_type="RuntimeError",
+                message="err",
+                fingerprint=f"fp-page-{idx}",
+            )
+        )
+
+    page = repo.list_active_incidents(limit=2, offset=0)
+    assert len(page) == 2
+    assert all(inc.error_events == [] for inc in page)
+
+    detail = repo.get(str(page[0].id))
+    assert detail is not None
+    assert len(detail.error_events) == 1

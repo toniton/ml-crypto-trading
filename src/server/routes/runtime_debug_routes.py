@@ -29,20 +29,27 @@ def create_runtime_debug_router(debug_service: RuntimeDebugService) -> APIRouter
     ):
         status_enum = IncidentStatus(status) if status else None
         sev_enum = Severity.from_value(severity) if severity else None
+        clamped_limit = max(1, min(limit, 500))
+        clamped_offset = max(0, offset)
 
         incidents = debug_service.list_incidents(
             status=status_enum,
             severity=sev_enum,
             asset=asset,
             exchange=exchange,
-            limit=limit,
-            offset=offset,
+            limit=clamped_limit,
+            offset=clamped_offset,
         )
         return {"incidents": [i.to_dict() for i in incidents]}
 
     @router.get("/incidents/active")
-    def list_active_incidents():
-        incidents = debug_service.list_active_incidents()
+    def list_active_incidents(limit: int = 100, offset: int = 0):
+        clamped_limit = max(1, min(limit, 500))
+        clamped_offset = max(0, offset)
+        incidents = debug_service.list_active_incidents(
+            limit=clamped_limit,
+            offset=clamped_offset,
+        )
         return {"active_incidents": [i.to_dict() for i in incidents]}
 
     @router.get("/incidents/{incident_id}")

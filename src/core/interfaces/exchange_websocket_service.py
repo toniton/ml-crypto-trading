@@ -13,6 +13,7 @@ from src.entities.exchange_credential import ResolvedExchangeCredentials
 class ExchangeWebSocketService(ABC):
     _on_reconnect: Optional[Callable] = None
     _on_error: Optional[Callable[[str, str, str], None]] = None
+    _on_auth_result: Optional[Callable[[str, bool, int, str], None]] = None
 
     @abstractmethod
     def get_provider_name(self) -> str:
@@ -47,6 +48,11 @@ class ExchangeWebSocketService(ABC):
 
     def set_error_callback(self, callback: Optional[Callable[[str, str, str], None]]) -> None:
         self._on_error = callback
+
+    def set_auth_result_callback(
+            self, callback: Optional[Callable[[str, bool, int, str], None]]
+    ) -> None:
+        self._on_auth_result = callback
 
     @abstractmethod
     def subscribe(self, builder: ExchangeWebSocketBuilder):

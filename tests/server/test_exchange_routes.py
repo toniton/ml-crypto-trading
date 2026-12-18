@@ -166,3 +166,42 @@ class TestExchangeRoutes:
         assert test_resp.status_code == 500
         assert test_resp.json()["detail"] == "Connection test failed for 'REVOLUT_X'."
         assert "SECRET_SQL_OR_TOKEN_LEAK" not in test_resp.text
+
+    def test_validate_instrument_endpoint_handles_verified_and_errors(self) -> None:
+        manager = MagicMock(spec=ExchangeCredentialManager)
+        manager.validate_instrument.side_effect = [
+            {
+                "provider": "REVOLUT_X",
+                "symbol": "BTC_USD",
+                "status": "verified",
+                "source": "exchange_api",
+                "message": "BTC_USD verified on Revolut X.",
+                "instrument": {
+                    "exchange": "REVOLUT_X",
+                    "symbol": "BTC_USD",
+                    "min_quantity": "0.0001",
+                    "quantity_precision": 4,
+                    "quantity_step": "0.0001",
+                    "price_precision": 2,
+                    "min_price": "0.01",
+                    "min_notional": "1.00",
+                },
+            },
+            ValueError("Unknown exchange provider 'UNKNOWN'."),
+            RuntimeError("SECRET_INTERNAL_TRACE"),
+        ]
+        app = FastAPI()
+        app.include_router(create_exchange_router(manager))
+        client = TestClient(app)
+
+        ok_resp = client.get("/api/v1/exchanges/REVOLUT_X/instruments/BTC_USD")
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["status"] == "verified"
+        assert ok_resp.json()["instrument"]["min_quantity"] == "0.0001"
+
+        bad_resp = client.get("/api/v1/exchanges/UNKNOWN/instruments/BTC_USD")
+        assert bad_resp.status_code == 400
+
+        err_resp = client.get("/api/v1/exchanges/REVOLUT_X/instruments/ETH_USD")
+        assert err_resp.status_code == 500
+        assert "SECRET_INTERNAL_TRACE" not in err_resp.text

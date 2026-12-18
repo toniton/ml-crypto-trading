@@ -200,3 +200,95 @@ class TestCryptoDotComWebSocketService(unittest.TestCase):
         self.assertEqual(auth_req["api_key"], "db-key")
         self.assertIn("sig", auth_req)
 
+    @patch(
+        "src.exchange.clients.cryptodotcom.cryptodotcom_websocket_service.WebSocketApp"
+    )
+    @patch("threading.Thread")
+    def test_inject_message_redacts_sensitive_error_fields(
+            self, _mock_thread, _mock_ws_app
+    ):
+        with patch("threading.Event.wait", return_value=True):
+            callback = MagicMock()
+            self.service.connect(callback)
+        error_payload = {
+            "id": 2,
+            "method": "private/get-account-summary",
+            "code": 40101,
+            "message": "Authentication failure",
+            "original": '{"api_key":"super-secret-key","sig":"super-secret-sig"}',
+        }
+
+        with self.assertLogs(self.service.app_logger.name, level="WARNING") as logs:
+            self.service.inject_message(
+                "CRYPTO_DOT_COM", SubscriptionVisibility.PRIVATE, error_payload
+            )
+
+        joined = "\n".join(logs.output)
+        self.assertIn("[REDACTED]", joined)
+        self.assertNotIn("super-secret-key", joined)
+        self.assertNotIn("super-secret-sig", joined)
+
+    @patch(
+        "src.exchange.clients.cryptodotcom.handlers.auths."
+        "cryptodotcom_auth_handler.ExchangesConfig"
+    )
+    def test_auth_failure_backoff_and_callback_reset_on_success(
+            self, mock_auth_config_cls
+    ):
+        cfg = MagicMock()
+        cfg.crypto_dot_com.api_key = "k"
+        cfg.crypto_dot_com.secret_key = "s"
+        mock_auth_config_cls.return_value = cfg
+
+        auth_cb = MagicMock()
+        self.service.set_auth_result_callback(auth_cb)
+        exchange = self.service.get_provider_name()
+        conn_id = f"{exchange}-{SubscriptionVisibility.PRIVATE.value}"
+
+        failure_msg = {
+            "id": 1,
+            "method": "public/auth",
+            "code": 40103,
+            "message": "Illegal IP",
+        }
+        self.service.inject_message(exchange, SubscriptionVisibility.PRIVATE, failure_msg)
+        self.assertEqual(
+            self.service._next_reconnect_delay(conn_id, SubscriptionVisibility.PRIVATE),
+            15.0,
+        )
+        self.service.inject_message(exchange, SubscriptionVisibility.PRIVATE, failure_msg)
+        self.assertEqual(
+            self.service._next_reconnect_delay(conn_id, SubscriptionVisibility.PRIVATE),
+            30.0,
+        )
+        self.service.inject_message(exchange, SubscriptionVisibility.PRIVATE, failure_msg)
+        self.assertEqual(
+            self.service._next_reconnect_delay(conn_id, SubscriptionVisibility.PRIVATE),
+            60.0,
+        )
+        auth_cb.assert_called_with(exchange, False, 40103, "Illegal IP")
+
+        # Success resets auth failure backoff
+        success_msg = {"id": 1, "method": "public/auth", "code": 0}
+        self.service.inject_message(exchange, SubscriptionVisibility.PRIVATE, success_msg)
+        auth_cb.assert_called_with(exchange, True, 0, "")
+        self.assertEqual(
+            self.service._next_reconnect_delay(conn_id, SubscriptionVisibility.PRIVATE),
+            2.0,
+        )
+
+        # Reload credentials also clears auth failure backoff
+        self.service.inject_message(exchange, SubscriptionVisibility.PRIVATE, failure_msg)
+        self.service.reload_credentials(
+            ResolvedExchangeCredentials(
+                provider="CRYPTO_DOT_COM",
+                api_key="k2",
+                secret_key="s2",
+                source="database",
+            )
+        )
+        self.assertEqual(
+            self.service._next_reconnect_delay(conn_id, SubscriptionVisibility.PRIVATE),
+            2.0,
+        )
+

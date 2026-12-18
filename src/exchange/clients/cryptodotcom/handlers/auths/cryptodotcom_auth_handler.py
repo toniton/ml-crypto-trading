@@ -13,6 +13,14 @@ from src.logging.application_logging_mixin import ApplicationLoggingMixin
 
 
 class CryptoDotComAuthHandler(ApplicationLoggingMixin, AuthHandler):
+    _SENSITIVE_KEYS: frozenset[str] = frozenset({
+        "original",
+        "api_key",
+        "sig",
+        "secret",
+        "secret_key",
+    })
+
     def __init__(
             self,
             api_key: Optional[str] = None,
@@ -20,6 +28,21 @@ class CryptoDotComAuthHandler(ApplicationLoggingMixin, AuthHandler):
     ) -> None:
         self._api_key = api_key
         self._secret_key = secret_key
+
+    @classmethod
+    def sanitize_payload(cls, payload: object) -> object:
+        """Return a recursive copy of payload with sensitive credential fields redacted."""
+        if isinstance(payload, dict):
+            sanitized: dict[object, object] = {}
+            for key, value in payload.items():
+                if isinstance(key, str) and key.lower() in cls._SENSITIVE_KEYS:
+                    sanitized[key] = "[REDACTED]"
+                else:
+                    sanitized[key] = cls.sanitize_payload(value)
+            return sanitized
+        if isinstance(payload, list):
+            return [cls.sanitize_payload(item) for item in payload]
+        return payload
 
     @classmethod
     def from_config(cls) -> CryptoDotComAuthHandler:
@@ -64,5 +87,8 @@ class CryptoDotComAuthHandler(ApplicationLoggingMixin, AuthHandler):
         if code == 0:
             self.app_logger.info("Crypto.com WebSocket private connection authenticated successfully.")
         else:
-            self.app_logger.error(f"Crypto.com WebSocket authentication failed: {message}")
+            self.app_logger.error(
+                "Crypto.com WebSocket authentication failed: %s",
+                self.sanitize_payload(message),
+            )
         return code
