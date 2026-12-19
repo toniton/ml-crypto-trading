@@ -105,6 +105,8 @@ class EnvironmentStep(BaseStep):
             ("REVOLUT_X__API_KEY", creds.revolut_x_key),
             ("REVOLUT_X__SECRET_KEY_PATH", creds.revolut_x_secret_key_path),
             ("REVOLUT_X__REGION", creds.revolut_x_region),
+            ("ROBINHOOD_CRYPTO__API_KEY", creds.robinhood_crypto_key),
+            ("ROBINHOOD_CRYPTO__SECRET_KEY_PATH", creds.robinhood_crypto_secret_key_path),
             ("LLM_PROVIDER__DEEPSEEK__API_KEY", creds.deepseek_key),
             ("LLM_PROVIDER__GEMINI__API_KEY", creds.gemini_key),
             ("LLM_PROVIDER__GROQ__API_KEY", creds.groq_key),

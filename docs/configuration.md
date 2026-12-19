@@ -27,7 +27,7 @@ These properties control the fundamental behavior of the bot, runtime modes, and
 
 ### Exchange & CCXT Credentials
 
-Exchange API credentials are primarily configured in the UI (**Settings -> Exchanges**), encrypted at rest in PostgreSQL (`exchange_credentials`, tenant-scoped by `user_id` with Row-Level Security), and hot-reloaded at runtime without restarting the bot. Supported providers include `CRYPTO_DOT_COM`, `REVOLUT_X` (native Ed25519 PEM authentication), `CCXT_BINANCE`, `CCXT_KRAKEN`, `CCXT_COINBASE`, `CCXT_BYBIT`, and `CCXT_KUCOIN`. For `REVOLUT_X`, live `tickers` stream over `wss://revx.revolut.com/api/ws/1.0` when the API key includes the `ws.md.read` scope (falling back automatically to REST polling when unauthenticated or lacking `ws.md.read`), while candles, balances, and order updates use native REST polling.
+Exchange API credentials are primarily configured in the UI (**Settings -> Exchanges**), encrypted at rest in PostgreSQL (`exchange_credentials`, tenant-scoped by `user_id` with Row-Level Security), and hot-reloaded at runtime without restarting the bot. Supported providers include `CRYPTO_DOT_COM`, `REVOLUT_X` (native Ed25519 PEM authentication), `ROBINHOOD_CRYPTO` (native Ed25519 Base64 seed or PEM authentication), `CCXT_BINANCE`, `CCXT_KRAKEN`, `CCXT_COINBASE`, `CCXT_BYBIT`, and `CCXT_KUCOIN`. For `REVOLUT_X`, live `tickers` stream over `wss://revx.revolut.com/api/ws/1.0` when the API key includes the `ws.md.read` scope (falling back automatically to REST polling when unauthenticated or lacking `ws.md.read`), while candles, balances, and order updates use native REST polling. For `ROBINHOOD_CRYPTO`, all market data (batched `best_bid_ask`), balances (merged `/accounts/` buying power and `/holdings/`), and order updates use authenticated REST polling against `https://trading.robinhood.com` (`v1` by default, or `v2` fee-tier routing via `api_version`), while historical OHLCV candles combine live quote aggregation with optional public reference backfill (default `coinbase`, configurable via `candle_source_exchange`).
 
 Environment variables with nested delimiters (`__`) serve as an optional fallback when no database record exists for a provider:
 
@@ -48,6 +48,13 @@ CCXT_PROVIDERS__COINBASE__SECRET_KEY=your_coinbase_secret
 REVOLUT_X__API_KEY=your_64_char_api_key
 REVOLUT_X__SECRET_KEY_PATH=/path/to/revolutx_ed25519_private.pem
 REVOLUT_X__REGION=EEA
+
+# Robinhood Crypto (Native Ed25519)
+ROBINHOOD_CRYPTO__API_KEY=your_robinhood_api_key
+ROBINHOOD_CRYPTO__SECRET_KEY=your_base64_ed25519_seed_or_pem
+ROBINHOOD_CRYPTO__SECRET_KEY_PATH=/path/to/robinhood_ed25519_private.pem
+ROBINHOOD_CRYPTO__API_VERSION=v1
+ROBINHOOD_CRYPTO__CANDLE_SOURCE_EXCHANGE=coinbase
 ```
 
 #### Encryption Key Management (`CREDENTIAL_ENCRYPTION_KEY`)

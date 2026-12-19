@@ -79,6 +79,9 @@ class TestExchangeRoutes:
         assert "REVOLUT_X" in providers
         assert providers["REVOLUT_X"]["auth_type"] == "ed25519"
         assert providers["REVOLUT_X"]["has_credentials"] is False
+        assert "ROBINHOOD_CRYPTO" in providers
+        assert providers["ROBINHOOD_CRYPTO"]["auth_type"] == "ed25519"
+        assert providers["ROBINHOOD_CRYPTO"]["has_credentials"] is False
 
         save_resp = client.post(
             "/api/v1/exchanges/credentials",

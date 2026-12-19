@@ -56,6 +56,19 @@ class CredentialsStep(BaseStep):
                 default="",
             )
 
+        wants_robinhood = prompt_confirm(
+            "Configure Robinhood Crypto API keys?", default=False
+        )
+        if wants_robinhood:
+            context.credentials.robinhood_crypto_key = prompt_text(
+                "Robinhood Crypto API Key"
+            )
+            context.credentials.robinhood_crypto_secret_key_path = prompt_text(
+                "Robinhood Crypto Ed25519 Private Key Path "
+                "(optional, press Enter to skip)",
+                default="",
+            )
+
     def _configure_llm_keys(self, context: InstallerContext) -> None:
         console.info("Configuring LLM Providers (for AI trading insights & benchmark testing):")
         wants_llm = prompt_confirm("Configure AI / LLM API keys now?", default=False)

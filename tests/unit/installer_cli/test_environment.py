@@ -175,3 +175,20 @@ def test_environment_step_omits_revolut_x_variables_when_empty(tmp_path):
     assert "REVOLUT_X__API_KEY=" not in env_content
     assert "REVOLUT_X__SECRET_KEY_PATH=" not in env_content
     assert "REVOLUT_X__REGION=" not in env_content
+
+
+def test_environment_step_writes_robinhood_crypto_variables_when_configured(tmp_path):
+    context = InstallerContext(
+        project_root=tmp_path,
+        venv_dir=tmp_path / "venv",
+        interactive=False,
+    )
+    context.credentials.robinhood_crypto_key = "rh-key-123"
+    context.credentials.robinhood_crypto_secret_key_path = "/tmp/rh_private.pem"
+
+    step = EnvironmentStep()
+    step.run(context)
+
+    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "ROBINHOOD_CRYPTO__API_KEY=rh-key-123" in env_content
+    assert "ROBINHOOD_CRYPTO__SECRET_KEY_PATH=/tmp/rh_private.pem" in env_content
