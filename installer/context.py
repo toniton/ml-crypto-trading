@@ -46,6 +46,8 @@ class CredentialsConfig:
     revolut_x_key: str = ""
     revolut_x_secret_key_path: str = ""
     revolut_x_region: str = ""
+    robinhood_crypto_key: str = ""
+    robinhood_crypto_secret_key_path: str = ""
     deepseek_key: str = ""
     gemini_key: str = ""
     groq_key: str = ""

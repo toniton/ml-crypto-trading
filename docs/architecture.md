@@ -47,7 +47,7 @@ flowchart TD
 
     subgraph EXCHANGE["Exchange & Simulation Layer"]
         RestWs["RestManager & WebSocketManager"]
-        LiveClients["Crypto.com, Revolut X & CCXT Clients (REST / WebSocket)"]
+        LiveClients["Crypto.com, Revolut X, Robinhood Crypto & CCXT Clients (REST / WebSocket)"]
         SimClients["SimulatedRestManager, SimulatedWebSocketManager & SimulatedAccount"]
     end
 
@@ -194,7 +194,7 @@ The application follows a modular, decoupled architecture adhering to strict sep
 - **`RestManager` & `WebSocketManager`**: Abstracts exchange communication across registered live and simulated clients.
 
 ### Exchange & Simulation Layer
-- **Live Clients (`src/exchange/clients/`)**: Native **Crypto.com** REST/WebSocket clients (with auth and heartbeat handlers), native **Revolut X** REST/WebSocket clients (with Ed25519 signing), and **CCXT** REST/WebSocket adapters.
+- **Live Clients (`src/exchange/clients/`)**: Native **Crypto.com** REST/WebSocket clients (with auth and heartbeat handlers), native **Revolut X** REST/WebSocket clients (with Ed25519 signing), native **Robinhood Crypto** REST/polling clients (with Ed25519 signing and optional public CCXT OHLCV backfill), and **CCXT** REST/WebSocket adapters.
 - **Paper Simulation (`src/simulation/`)**: `SimulatedRestManager`, `SimulatedWebSocketManager`, and `SimulatedAccount` for simulated execution without live exchange orders.
 
 ### Event Buses, Projections & Market Recording

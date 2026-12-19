@@ -22,7 +22,7 @@ class ExchangeReadOnlyInput(BaseModel):
     exchange: str = Field(
         description=(
             "The exchange provider name (e.g. 'CRYPTO_DOT_COM', 'CCXT_BINANCE', "
-            "'CCXT_KRAKEN', 'REVOLUT_X')."
+            "'CCXT_KRAKEN', 'REVOLUT_X', 'ROBINHOOD_CRYPTO')."
         )
     )
     ticker_symbol: Optional[str] = Field(

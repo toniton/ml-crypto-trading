@@ -6,7 +6,7 @@ Analyze the user's prompt and conversation history to determine their portfolio 
 
 Extract:
 1. `quote_currency`: Specific quote currency requested (e.g. 'USD', 'USDC', 'EUR', 'USDT') or null for all.
-2. `exchange`: Specific exchange provider requested (e.g. 'CRYPTO_DOT_COM', 'REVOLUT_X', 'CCXT_BINANCE', 'CCXT_KRAKEN') or null for all.
+2. `exchange`: Specific exchange provider requested (e.g. 'CRYPTO_DOT_COM', 'REVOLUT_X', 'ROBINHOOD_CRYPTO', 'CCXT_BINANCE', 'CCXT_KRAKEN') or null for all.
 3. `target_asset`: Specific asset symbol if mentioned (e.g. 'BTC_USD', 'CRO_USD') or null.
 4. `focus_areas`: List of key areas of concern:
    - 'equity_valuation': Total equity & asset breakdown

@@ -38,6 +38,27 @@ class RevolutXCredentials(ExchangeCredentials):
         return None
 
 
+class RobinhoodCredentials(ExchangeCredentials):
+    """Credentials and options for native Robinhood Crypto API (Ed25519)."""
+
+    secret_key_path: Optional[str] = None
+    api_version: Optional[str] = None
+    account_number: Optional[str] = None
+    candle_source_exchange: Optional[str] = None
+
+    def resolve_secret_key(self) -> Optional[str]:
+        """Return normalized Ed25519 key (Base64 seed or PEM) from secret or file."""
+        if self.secret_key is not None:
+            raw = self.secret_key.get_secret_value().strip()
+            if raw:
+                return raw.replace("\\n", "\n") if raw.startswith("-----BEGIN") else raw
+        if self.secret_key_path:
+            with open(self.secret_key_path, "r", encoding="utf-8") as handle:
+                raw_file = handle.read().strip()
+            return raw_file or None
+        return None
+
+
 class CCXTProviderSettings(BaseModel):
     binance: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
     kraken: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
@@ -67,6 +88,7 @@ class EnvironmentConfig(BaseSettings):
     database_connection_host: str = Field()
     crypto_dot_com: Optional[ExchangeCredentials] = None
     revolut_x: Optional[RevolutXCredentials] = None
+    robinhood_crypto: Optional[RobinhoodCredentials] = None
     credential_encryption_key: Optional[SecretStr] = None
     postgres_user: Optional[str] = None
     postgres_database: Optional[str] = None

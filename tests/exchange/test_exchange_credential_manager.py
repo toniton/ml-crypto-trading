@@ -1,3 +1,4 @@
+import base64
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +14,7 @@ from src.configuration.environment_config import (
     AppEnvEnum,
     EnvironmentConfig,
     RevolutXCredentials,
+    RobinhoodCredentials,
 )
 from src.core.interfaces.database_manager import DatabaseManager
 from src.database.dao.exchange_credential_dao import ExchangeCredentialDao
@@ -344,3 +346,67 @@ class TestExchangeCredentialManager:
                     secret_key=_generate_ed25519_pem(),
                     extra_config={"maker_fee_pct": invalid_fee},
                 )
+
+    def test_robinhood_crypto_env_fallback_base64_and_connection_test(self) -> None:
+        db = _SqliteDbManager()
+        priv = Ed25519PrivateKey.generate()
+        seed_b64 = base64.b64encode(
+            priv.private_bytes(
+                serialization.Encoding.Raw,
+                serialization.PrivateFormat.Raw,
+                serialization.NoEncryption(),
+            )
+        ).decode("ascii")
+        env_cfg = EnvironmentConfig(
+            app_env=AppEnvEnum.STAGING,
+            database_connection_host="localhost",
+            robinhood_crypto=RobinhoodCredentials(
+                api_key="rh-env-key-1234",
+                secret_key=SecretStr(seed_b64),
+                api_version="v1",
+                candle_source_exchange="coinbase",
+            ),
+        )
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=env_cfg,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+
+        resolved_env = manager.resolve_credentials(
+            ExchangeProvidersEnum.ROBINHOOD_CRYPTO
+        )
+        assert resolved_env.source == "env"
+        assert resolved_env.api_key == "rh-env-key-1234"
+        assert resolved_env.secret_key == seed_b64
+        assert resolved_env.extra_config == {
+            "api_version": "v1",
+            "candle_source_exchange": "coinbase",
+        }
+
+        saved = manager.save_credential(
+            provider="ROBINHOOD_CRYPTO",
+            api_key="rh-db-key-5678",
+            secret_key=seed_b64,
+            extra_config={"api_version": "v2", "candle_source_exchange": "kraken"},
+        )
+        assert saved["has_credentials"] is True
+        assert saved["credential_source"] == "database"
+        assert saved["masked_api_key"] == "••••••••5678"
+
+        resolved_db = manager.resolve_credentials("ROBINHOOD_CRYPTO")
+        assert resolved_db.secret_key == seed_b64
+
+        with patch(
+                "src.exchange.managers.exchange_credential_manager."
+                "RequestHelper.execute_request",
+                return_value={"results": []},
+        ) as mock_exec:
+            res = manager.test_connection("ROBINHOOD_CRYPTO")
+            assert res["status"] == "connected"
+            sent_request = mock_exec.call_args[0][0]
+            headers_lower = {k.lower(): v for k, v in sent_request.header_items()}
+            assert sent_request.full_url.endswith("/api/v2/crypto/trading/accounts/")
+            assert headers_lower["x-api-key"] == "rh-db-key-5678"
+            assert "x-signature" in headers_lower
+            assert "x-timestamp" in headers_lower

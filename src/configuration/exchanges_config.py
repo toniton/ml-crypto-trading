@@ -7,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict, YamlConfigSettin
 from src.configuration.helpers.yaml_config_settings_source import CustomYamlConfigSettingsSource
 from src.configuration.providers.cryptodotcom_config import CryptoDotComConfig
 from src.configuration.providers.revolutx_config import RevolutXConfig
+from src.configuration.providers.robinhood_config import RobinhoodConfig
 
 
 class ExchangesConfig(BaseSettings):
@@ -16,6 +17,9 @@ class ExchangesConfig(BaseSettings):
     revolut_x: RevolutXConfig = RevolutXConfig(
         rest_endpoint="https://revx.revolut.com/api",
         websocket_endpoint="wss://revx.revolut.com/api/ws/1.0",
+    )
+    robinhood_crypto: RobinhoodConfig = RobinhoodConfig(
+        rest_endpoint="https://trading.robinhood.com",
     )
 
     _yaml_file: Optional[str | tuple[str, str]] = "src/configuration/exchanges.yaml"

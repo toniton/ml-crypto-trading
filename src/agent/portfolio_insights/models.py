@@ -17,7 +17,7 @@ class PortfolioQueryIntent(BaseModel):
         default=None,
         description=(
             "Specific exchange to analyze (e.g., 'CRYPTO_DOT_COM', 'REVOLUT_X', "
-            "'CCXT_BINANCE'). None for all exchanges."
+            "'ROBINHOOD_CRYPTO', 'CCXT_BINANCE'). None for all exchanges."
         ),
     )
     target_asset: Optional[str] = Field(

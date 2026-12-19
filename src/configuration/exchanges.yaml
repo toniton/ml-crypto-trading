@@ -4,3 +4,5 @@ crypto_dot_com:
 revolut_x:
   rest_endpoint: https://revx.revolut.com/api
   websocket_endpoint: wss://revx.revolut.com/api/ws/1.0
+robinhood_crypto:
+  rest_endpoint: https://trading.robinhood.com

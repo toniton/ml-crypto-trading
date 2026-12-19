@@ -28,6 +28,8 @@ from src.exchange.clients.cryptodotcom.cryptodotcom_rest_builder import (
     CryptoDotComRestBuilder,
 )
 from src.exchange.clients.revolutx.revolutx_rest_builder import RevolutXRestBuilder
+from src.exchange.clients.robinhood.robinhood_rest_builder import RobinhoodRestBuilder
+from src.exchange.clients.robinhood.robinhood_signer import RobinhoodSigner
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.exchange.managers.rest_manager import RestManager
 from src.exchange.managers.websocket_manager import WebSocketManager
@@ -78,6 +80,15 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             supports_fee_overrides=True,
             default_maker_fee_pct="0.00",
             default_taker_fee_pct="0.09",
+        ),
+        ProviderSpec(
+            provider=ExchangeProvidersEnum.ROBINHOOD_CRYPTO.value,
+            display_name="Robinhood Crypto",
+            auth_type="ed25519",
+            supports_region=False,
+            supports_fee_overrides=True,
+            default_maker_fee_pct="0.00",
+            default_taker_fee_pct="0.00",
         ),
     )
 
@@ -140,8 +151,10 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             self, spec: ProviderSpec, encrypted: Optional[str]
     ) -> Optional[str]:
         decrypted = self._cipher.decrypt(encrypted)
-        if spec.auth_type == "ed25519":
-            return self._normalize_pem(decrypted)
+        if spec.auth_type == "ed25519" and decrypted is not None:
+            if decrypted.strip().startswith("-----BEGIN"):
+                return self._normalize_pem(decrypted)
+            return decrypted.strip() or None
         return decrypted
 
     def apply_database_credentials(self) -> None:
@@ -211,6 +224,15 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             raise ValueError("Private key must be an Ed25519 key.")
         return normalized
 
+    @staticmethod
+    def validate_robinhood_ed25519_key(private_key: str) -> str:
+        """Validate a Robinhood Crypto Ed25519 key (Base64 seed or PKCS#8 PEM)."""
+        cleaned = private_key.strip()
+        if cleaned.startswith("-----BEGIN"):
+            cleaned = cleaned.replace("\\n", "\n")
+        RobinhoodSigner.load_ed25519_key(cleaned)
+        return cleaned
+
     def _resolve_from_db(self, provider_name: str) -> Optional[ExchangeCredential]:
         try:
             with self._db_manager.get_unit_of_work() as uow:
@@ -231,6 +253,8 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             return self._resolve_crypto_dot_com_from_env(env_cfg)
         if provider_name == ExchangeProvidersEnum.REVOLUT_X.value:
             return self._resolve_revolut_x_from_env(env_cfg)
+        if provider_name == ExchangeProvidersEnum.ROBINHOOD_CRYPTO.value:
+            return self._resolve_robinhood_crypto_from_env(env_cfg)
 
         if env_cfg is None:
             return ResolvedExchangeCredentials(provider=provider_name, source="none")
@@ -280,6 +304,46 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         extra_config: dict[str, Any] = {}
         if revx_cfg.region:
             extra_config["region"] = revx_cfg.region.strip().upper()
+
+        has_any = bool(api_key or secret_key or extra_config)
+        return ResolvedExchangeCredentials(
+            provider=provider_name,
+            api_key=api_key,
+            secret_key=secret_key,
+            extra_config=extra_config,
+            source="env" if has_any else "none",
+        )
+
+    def _resolve_robinhood_crypto_from_env(
+            self, env_cfg: Optional[EnvironmentConfig]
+    ) -> ResolvedExchangeCredentials:
+        provider_name = ExchangeProvidersEnum.ROBINHOOD_CRYPTO.value
+        rh_cfg = None
+        if env_cfg is not None:
+            try:
+                rh_cfg = env_cfg.robinhood_crypto
+            except AttributeError:
+                rh_cfg = None
+
+        if rh_cfg is None:
+            rh_cfg = ExchangesConfig().robinhood_crypto
+
+        api_key = rh_cfg.api_key.strip() if rh_cfg.api_key else None
+        secret_key: Optional[str] = None
+        try:
+            secret_key = rh_cfg.resolve_secret_key()
+        except OSError as exc:
+            self.app_logger.warning(
+                "Unable to read Robinhood Crypto secret key path from env: %s", exc
+            )
+
+        extra_config: dict[str, Any] = {}
+        if rh_cfg.api_version:
+            extra_config["api_version"] = rh_cfg.api_version.strip().lower()
+        if rh_cfg.account_number:
+            extra_config["account_number"] = rh_cfg.account_number.strip()
+        if rh_cfg.candle_source_exchange is not None:
+            extra_config["candle_source_exchange"] = rh_cfg.candle_source_exchange.strip()
 
         has_any = bool(api_key or secret_key or extra_config)
         return ResolvedExchangeCredentials(
@@ -415,7 +479,10 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             clean_secret_key = None
 
         if clean_secret_key is not None and spec.auth_type == "ed25519":
-            clean_secret_key = self.validate_ed25519_private_key(clean_secret_key)
+            if spec.provider == ExchangeProvidersEnum.ROBINHOOD_CRYPTO.value:
+                clean_secret_key = self.validate_robinhood_ed25519_key(clean_secret_key)
+            else:
+                clean_secret_key = self.validate_ed25519_private_key(clean_secret_key)
 
         sanitized_extra = self._sanitize_extra_config(spec, extra_config)
 
@@ -473,6 +540,25 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 if numeric_fee < 0:
                     raise ValueError(f"'{field_name}' cannot be negative.")
                 sanitized[field_name] = cleaned_fee
+
+        if spec.provider == ExchangeProvidersEnum.ROBINHOOD_CRYPTO.value:
+            if "api_version" in extra_config:
+                raw_ver = extra_config["api_version"]
+                if raw_ver is None or str(raw_ver).strip() == "":
+                    sanitized["api_version"] = None
+                else:
+                    ver = str(raw_ver).strip().lower()
+                    if ver not in ("v1", "v2"):
+                        raise ValueError(
+                            "Invalid 'api_version'. Expected 'v1' or 'v2'."
+                        )
+                    sanitized["api_version"] = ver
+            if "candle_source_exchange" in extra_config:
+                raw_source = extra_config["candle_source_exchange"]
+                if raw_source is None or str(raw_source).strip() == "":
+                    sanitized["candle_source_exchange"] = None
+                else:
+                    sanitized["candle_source_exchange"] = str(raw_source).strip().lower()
         return sanitized
 
     def delete_credential(self, provider: str) -> bool:
@@ -534,6 +620,8 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 self._test_crypto_dot_com_connection(resolved)
             elif spec.provider == ExchangeProvidersEnum.REVOLUT_X.value:
                 self._test_revolut_x_connection(resolved)
+            elif spec.provider == ExchangeProvidersEnum.ROBINHOOD_CRYPTO.value:
+                self._test_robinhood_crypto_connection(resolved)
             else:
                 self._test_ccxt_connection(spec.provider, resolved)
             latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
@@ -573,6 +661,24 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         base_url = ExchangesConfig().revolut_x.rest_endpoint or "https://revx.revolut.com/api"
         clean_base = base_url.rstrip("/")
         builder = RevolutXRestBuilder().account_balance().sign(
+            resolved.api_key or "",
+            resolved.secret_key or "",
+            clean_base,
+        )
+        RequestHelper.execute_request(builder.build_request(clean_base))
+
+    @staticmethod
+    def _test_robinhood_crypto_connection(
+            resolved: ResolvedExchangeCredentials,
+    ) -> None:
+        base_url = (
+            ExchangesConfig().robinhood_crypto.rest_endpoint
+            or "https://trading.robinhood.com"
+        )
+        clean_base = base_url.rstrip("/")
+        raw_version = str(resolved.extra_config.get("api_version") or "v1").strip().lower()
+        api_version = raw_version if raw_version in ("v1", "v2") else "v1"
+        builder = RobinhoodRestBuilder(api_version=api_version).accounts().sign(
             resolved.api_key or "",
             resolved.secret_key or "",
             clean_base,
