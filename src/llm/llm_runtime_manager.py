@@ -19,6 +19,7 @@ from src.llm.llm_usage_recorder import LlmUsageRecorder
 from src.llm.model_factory import ModelFactory
 from src.llm.tools.tool_factory import ToolFactory
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
+from src.metrics.collectors.llm_metrics_collector import LlmMetricsCollector
 
 
 class LlmRuntimeManager(ApplicationLoggingMixin):
@@ -29,6 +30,7 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
             llm_config: LlmConfig,
             db_manager: DatabaseManager,
             tool_map: Optional[Dict[str, BaseTool]] = None,
+            metrics_collector: Optional[LlmMetricsCollector] = None,
     ):
         self._llm_config = llm_config
         self._db_manager = db_manager
@@ -37,13 +39,19 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
         self._bound_tools: List[BaseTool] = []
         self._active_model_id: str = ""
         self._active_adapter: Optional[LlmAdapter] = None
+        self._metrics_collector = metrics_collector
         self._pricing_service = LlmPricingService(llm_config)
-        self._usage_recorder = LlmUsageRecorder(db_manager, self._pricing_service)
+        self._usage_recorder = LlmUsageRecorder(
+            db_manager,
+            self._pricing_service,
+            metrics_collector=metrics_collector,
+        )
         self._budget_manager = LlmTokenBudgetManager(
             llm_config=llm_config,
             db_manager=db_manager,
             pricing_service=self._pricing_service,
             usage_recorder=self._usage_recorder,
+            metrics_collector=metrics_collector,
         )
         self._proxy_adapter = DynamicLlmAdapter(self)
 

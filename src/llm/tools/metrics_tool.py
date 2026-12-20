@@ -17,7 +17,8 @@ class MetricsQueryInput(BaseModel):
         default=None,
         description=(
             "Names of metrics to query (e.g. ['orders.submitted.total', 'orders.filled.total', "
-            "'trades.closed.total', 'pnl.realized.total', 'http.requests']). "
+            "'trades.closed.total', 'pnl.realized.total', 'http.requests', "
+            "'llm.cost.estimated.total', 'llm.tokens.input.total', 'llm.tokens.output.total']). "
             "If omitted or empty, returns all registered metric names."
         ),
     )
@@ -35,7 +36,10 @@ class MetricsQueryInput(BaseModel):
     )
     labels: Optional[dict[str, str]] = Field(
         default=None,
-        description="Optional key-value labels to filter metric samples (e.g. {'symbol': 'BTC_USD'}).",
+        description=(
+            "Optional key-value labels to filter metric samples "
+            "(e.g. {'symbol': 'BTC_USD'} or {'model_id': 'gpt-4o', 'caller_source': 'oracle'})."
+        ),
     )
 
 
@@ -44,8 +48,12 @@ class MetricsTool(BaseTool, ApplicationLoggingMixin):
     name: str = "query_metrics"
     description: str = (
         "Query historical time-series metrics (e.g. canonical trading metrics 'orders.submitted.total', "
-        "'orders.filled.total', 'trades.closed.total', 'pnl.realized.total', 'risk.rejections.total' "
-        "or HTTP/exchange health metrics) or discover registered metrics for performance and quantitative analysis."
+        "'orders.filled.total', 'trades.closed.total', 'pnl.realized.total', 'risk.rejections.total', "
+        "HTTP/exchange health metrics, or AI cost/token metrics 'llm.cost.estimated.total', "
+        "'llm.cost.per_request', 'llm.tokens.input.total', 'llm.tokens.output.total', "
+        "'llm.requests.total', 'llm.request.duration', 'llm.budget.exceeded.total' "
+        "filterable by 'model_id', 'provider', 'caller_source', and 'status') "
+        "or discover registered metrics for performance and quantitative analysis."
     )
     args_schema: Type[BaseModel] = MetricsQueryInput
     metric_service: MetricService

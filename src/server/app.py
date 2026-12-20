@@ -188,6 +188,7 @@ class ChatApp:
             retention_manager: RetentionManager,
             runtime_debug_service: Optional[RuntimeDebugService] = None,
             exchange_credential_manager: Optional[ExchangeCredentialManager] = None,
+            metric_service: Optional[MetricService] = None,
     ) -> FastAPI:
         conversation_service = ConversationService(db_manager)
         configuration_service = ConfigurationService(db_manager)
@@ -207,7 +208,7 @@ class ChatApp:
             dataset_service=dataset_service,
         )
 
-        metric_service = MetricService(db_manager)
+        metric_service = metric_service or MetricService(db_manager)
         request_collector = RequestMetricsCollector(metric_service)
         runtime_collector = RuntimeMetricsCollector(metric_service)
         order_lifecycle_collector = OrderLifecycleCollector(metric_service, db_manager)

@@ -11,6 +11,7 @@ from src.core.interfaces.trading_engine_proxy import TradingEngineProxy
 from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
 from src.llm import LlmRuntimeManager
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
+from src.metrics.services.metric_service import MetricService
 from src.retention.manager import RetentionManager
 from src.server.app import ChatApp
 from src.vcs.application.service import VCSService
@@ -30,6 +31,7 @@ class ApiServer(ApplicationLoggingMixin):
             port: int = 8000,
             runtime_debug_service: Optional[RuntimeDebugService] = None,
             exchange_credential_manager: Optional[ExchangeCredentialManager] = None,
+            metric_service: Optional[MetricService] = None,
     ):
         self.host = host
         self.port = port
@@ -47,6 +49,7 @@ class ApiServer(ApplicationLoggingMixin):
             retention_manager=retention_manager,
             runtime_debug_service=runtime_debug_service,
             exchange_credential_manager=exchange_credential_manager,
+            metric_service=metric_service,
         )
         self._server: Optional[uvicorn.Server] = None
         self._thread: Optional[threading.Thread] = None

@@ -20,23 +20,32 @@ from src.entities.llm_token_budget import (
 )
 from src.llm.llm_pricing_service import LlmPricingService
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
+from src.metrics.collectors.llm_metrics_collector import LlmMetricsCollector
 
 
 class LlmUsageRecorder(ApplicationLoggingMixin):
     """Coordinates persistence of reserved and finalized token/cost usage records."""
 
-    def __init__(self, db_manager: DatabaseManager, pricing_service: LlmPricingService):
+    def __init__(
+            self,
+            db_manager: DatabaseManager,
+            pricing_service: LlmPricingService,
+            metrics_collector: Optional[LlmMetricsCollector] = None,
+    ):
         self._db_manager = db_manager
         self._pricing_service = pricing_service
+        self._metrics_collector = metrics_collector
 
-    def finalize_usage(
+    def finalize_usage(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             reservation_id: str,
             model_id: str,
             usage: ExtractedTokenUsage,
             status: UsageStatus = "completed",
+            duration_ms: Optional[float] = None,
     ) -> Optional[LlmTokenUsageRecord]:
         """Finalize a reserved usage ledger row with actual tokens and computed cost."""
+        updated_record: Optional[LlmTokenUsageRecord] = None
         try:
             with self._db_manager.get_unit_of_work() as uow:
                 budget_repo = uow.get_repository(PostgresLlmTokenBudgetRepository)
@@ -60,7 +69,9 @@ class LlmUsageRecorder(ApplicationLoggingMixin):
                     usage=usage,
                     cost=cost,
                 )
-                return updated if isinstance(updated, LlmTokenUsageRecord) else None
+                updated_record = (
+                    updated if isinstance(updated, LlmTokenUsageRecord) else None
+                )
         except Exception as exc:  # pylint: disable=broad-except
             self.app_logger.warning(
                 "Could not finalize LLM token reservation '%s': %s",
@@ -68,6 +79,13 @@ class LlmUsageRecorder(ApplicationLoggingMixin):
                 exc,
             )
             return None
+
+        if updated_record is not None and self._metrics_collector is not None:
+            self._metrics_collector.record_usage(
+                updated_record,
+                duration_ms=duration_ms,
+            )
+        return updated_record
 
     def get_window_totals(
             self,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Any, AsyncIterator, List, Optional, Type, TypeVar
 
 from langchain_core.tools import BaseTool
@@ -93,13 +94,14 @@ class DynamicLlmAdapter(LlmAdapter):
 
         return handle, self._manager.get_active_adapter()
 
-    def _finalize_call(
+    def _finalize_call(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             handle: Optional[ReservationHandle],
             turn_usages: list[ExtractedTokenUsage],
             prompt_text: str,
             completion_text: str,
             failed: bool,
+            duration_ms: Optional[float] = None,
     ) -> None:
         budget_mgr = self._get_budget_manager()
         if budget_mgr is None or handle is None:
@@ -115,6 +117,7 @@ class DynamicLlmAdapter(LlmAdapter):
             handle=handle,
             usage=usage,
             status="failed" if failed else "completed",
+            duration_ms=duration_ms,
         )
 
     def generate(
@@ -127,6 +130,7 @@ class DynamicLlmAdapter(LlmAdapter):
         handle, adapter = self._reserve_for_call(full_prompt, operation="generate")
         completion_text = ""
         failed = False
+        started = time.perf_counter()
         with BaseLangChainAdapter.collect_usage() as turn_usages:
             try:
                 try:
@@ -148,12 +152,14 @@ class DynamicLlmAdapter(LlmAdapter):
                     failed = True
                     raise
             finally:
+                duration_ms = (time.perf_counter() - started) * 1000.0
                 self._finalize_call(
                     handle=handle,
                     turn_usages=turn_usages,
                     prompt_text=full_prompt,
                     completion_text=completion_text,
                     failed=failed,
+                    duration_ms=duration_ms,
                 )
 
     async def stream(
@@ -166,6 +172,7 @@ class DynamicLlmAdapter(LlmAdapter):
         handle, adapter = self._reserve_for_call(full_prompt, operation="stream")
         chunks: list[str] = []
         failed = False
+        started = time.perf_counter()
         with BaseLangChainAdapter.collect_usage() as turn_usages:
             try:
                 try:
@@ -193,12 +200,14 @@ class DynamicLlmAdapter(LlmAdapter):
                 failed = True
                 raise
             finally:
+                duration_ms = (time.perf_counter() - started) * 1000.0
                 self._finalize_call(
                     handle=handle,
                     turn_usages=turn_usages,
                     prompt_text=full_prompt,
                     completion_text="".join(chunks),
                     failed=failed,
+                    duration_ms=duration_ms,
                 )
 
     def bind_tools(self, tools: List[BaseTool]) -> None:
@@ -214,6 +223,7 @@ class DynamicLlmAdapter(LlmAdapter):
         handle, adapter = self._reserve_for_call(full_prompt, operation="structured")
         completion_text = ""
         failed = False
+        started = time.perf_counter()
         with BaseLangChainAdapter.collect_usage() as turn_usages:
             try:
                 try:
@@ -237,12 +247,14 @@ class DynamicLlmAdapter(LlmAdapter):
                     failed = True
                     raise
             finally:
+                duration_ms = (time.perf_counter() - started) * 1000.0
                 self._finalize_call(
                     handle=handle,
                     turn_usages=turn_usages,
                     prompt_text=full_prompt,
                     completion_text=completion_text,
                     failed=failed,
+                    duration_ms=duration_ms,
                 )
 
     @staticmethod
