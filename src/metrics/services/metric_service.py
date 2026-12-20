@@ -35,7 +35,11 @@ class MetricService:
     ) -> MetricDefinition:
         existing = self._definitions.get(name)
         if existing is not None:
-            if retention_seconds > existing.retention_seconds:
+            if (
+                isinstance(existing, MetricDefinition)
+                and isinstance(existing.retention_seconds, int)
+                and retention_seconds > existing.retention_seconds
+            ):
                 with self._database_manager.get_unit_of_work() as uow:
                     repository = uow.get_repository(PostgresMetricRepository)
                     repository.update_definition_retention(name, retention_seconds)
@@ -48,7 +52,11 @@ class MetricService:
             repository = uow.get_repository(PostgresMetricRepository)
             existing = repository.get_definition(name)
             if existing is not None:
-                if retention_seconds > existing.retention_seconds:
+                if (
+                    isinstance(existing, MetricDefinition)
+                    and isinstance(existing.retention_seconds, int)
+                    and retention_seconds > existing.retention_seconds
+                ):
                     repository.update_definition_retention(name, retention_seconds)
                     existing = replace(existing, retention_seconds=retention_seconds)
                 self._definitions[name] = existing

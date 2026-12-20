@@ -209,3 +209,19 @@ class TestMetricService:
         d4 = service4.register("llm.cost.test", metric_type=MetricType.COUNTER, retention_seconds=500)
         assert d4.retention_seconds == 500
 
+    def test_register_handles_mock_db_definition_without_type_error(self):
+        from unittest.mock import MagicMock
+
+        mock_db = MagicMock()
+        mock_repo = mock_db.get_unit_of_work.return_value.__enter__.return_value.get_repository.return_value
+        mock_def = MagicMock()
+        mock_repo.get_definition.return_value = mock_def
+
+        service = MetricService(mock_db)
+        result = service.register("http.requests", metric_type=MetricType.COUNTER)
+        cached_result = service.register("http.requests", metric_type=MetricType.COUNTER)
+
+        assert result is mock_def
+        assert cached_result is mock_def
+        mock_repo.update_definition_retention.assert_not_called()
+
