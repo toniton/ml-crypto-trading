@@ -169,8 +169,10 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
             )
         try:
             entity = LlmTokenBudget(model_id=model_id, **req.model_dump())
+            updated = budget_mgr.upsert_budget(model_id, entity)
+            llm_manager.refresh_adapter_if_budget_affected(model_id)
             return {
-                "budget": budget_mgr.upsert_budget(model_id, entity),
+                "budget": updated,
             }
         except ValueError as exc:
             raise HTTPException(
@@ -187,6 +189,8 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
                 detail="LLM budget manager is not configured.",
             )
         deleted = budget_mgr.delete_budget(model_id)
+        if deleted:
+            llm_manager.refresh_adapter_if_budget_affected(model_id)
         return {
             "model_id": model_id,
             "deleted": deleted,

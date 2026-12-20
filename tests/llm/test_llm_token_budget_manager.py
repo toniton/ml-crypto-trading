@@ -498,3 +498,275 @@ class TestLlmTokenBudgetManager:
             )
         )
         assert fallback_series[0].points[0].value == 1.0
+
+    def test_default_system_prompt_is_counted_when_omitted(self, tmp_path) -> None:
+        from src.llm.base_langchain_adapter import BaseLangChainAdapter
+
+        class _DefaultPromptAdapter(BaseLangChainAdapter):
+            def __init__(self):
+                super().__init__(system_prompt="X" * 400, provider_name="deepseek")
+
+            def generate(self, prompt: str, history=None, system_prompt=None) -> str:
+                return "ok"
+
+        mgr, _ = _make_manager(tmp_path)
+        mgr.upsert_budget(
+            "deepseek-chat",
+            LlmTokenBudget(
+                model_id="deepseek-chat",
+                policy_mode="enforced",
+                max_input_tokens_per_request=50,
+                enforcement_mode="hard",
+            ),
+        )
+        runtime = _FakeRuntimeManager(mgr, active_model_id="deepseek-chat")
+        runtime.adapters["deepseek-chat"] = _DefaultPromptAdapter()
+        adapter = DynamicLlmAdapter(runtime)
+
+        with pytest.raises(TokenBudgetExceededError) as exc_info:
+            adapter.generate("hi")
+        assert exc_info.value.window == "request"
+        assert exc_info.value.used_tokens >= 100
+
+    def test_structured_operation_requires_structured_output_capability(self, tmp_path) -> None:
+        from pydantic import BaseModel
+
+        class _MiniSchema(BaseModel):
+            ok: bool = True
+
+        mgr, _ = _make_manager(tmp_path, include_ollama=True)
+        mgr.upsert_budget(
+            "deepseek-chat",
+            LlmTokenBudget(
+                model_id="deepseek-chat",
+                policy_mode="enforced",
+                daily_token_limit=50,
+                enforcement_mode="fallback_local",
+            ),
+        )
+        runtime = _FakeRuntimeManager(mgr, active_model_id="deepseek-chat")
+        runtime.adapters["deepseek-chat"] = _DummyInnerAdapter()
+        runtime.adapters["ollama-local"] = _DummyInnerAdapter()
+        adapter = DynamicLlmAdapter(runtime)
+
+        # ollama-local only advertises ["chat", "tools"], not "structured_output"
+        with pytest.raises(TokenBudgetExceededError):
+            adapter.generate_structured(_MiniSchema, "extract", "sys")
+
+    def test_failover_reserves_and_finalizes_under_failover_model(self, tmp_path) -> None:
+        class _FailOnceAdapter(_DummyInnerAdapter):
+            def generate(self, prompt: str, history=None, system_prompt=None) -> str:
+                raise RuntimeError("401 invalid_api_key")
+
+        mgr, db_mgr = _make_manager(tmp_path)
+        runtime = _FakeRuntimeManager(mgr, active_model_id="deepseek-chat")
+        runtime.adapters["deepseek-chat"] = _FailOnceAdapter()
+        runtime.adapters["groq-qwen"] = _DummyInnerAdapter()
+
+        def _switch_to_groq(_reason: str):
+            runtime.active_model_id = "groq-qwen"
+            runtime.active_provider_name = "groq"
+            return runtime.adapters["groq-qwen"]
+
+        runtime.try_failover_adapter = _switch_to_groq  # type: ignore[attr-defined]
+        adapter = DynamicLlmAdapter(runtime)
+
+        result = adapter.generate("analyze btc")
+        assert result == "ok"
+
+        with db_mgr.get_unit_of_work() as uow:
+            repo = uow.get_repository(PostgresLlmTokenUsageRepository)
+            rows = repo.get_all()
+        by_model = {r.model_id: r.status for r in rows}
+        assert by_model.get("deepseek-chat") == "failed"
+        assert by_model.get("groq-qwen") == "completed"
+
+    def test_unpriced_model_rejected_under_hard_cost_limit(self, tmp_path) -> None:
+        db_mgr = make_db_manager(str(tmp_path / "unpriced.db"))
+        cfg = LlmConfig.model_construct(
+            models=[
+                LlmModelConfig(
+                    id="mystery-model",
+                    name="Mystery Model",
+                    provider=LlmProvider.DEEPSEEK,
+                    model_name="mystery-v1",
+                    max_tokens=100,
+                    pricing=None,
+                )
+            ],
+            default_budget=LlmBudgetDefaultConfig(
+                policy_mode="enforced",
+                daily_cost_limit=Decimal("1.00"),
+                enforcement_mode="hard",
+            ),
+        )
+        pricing = LlmPricingService(cfg)
+        recorder = LlmUsageRecorder(db_mgr, pricing)
+        mgr = LlmTokenBudgetManager(cfg, db_mgr, pricing, recorder)
+
+        with pytest.raises(TokenBudgetExceededError) as exc_info:
+            mgr.reserve(
+                "mystery-model",
+                "deepseek",
+                20,
+                LlmCallAttribution(caller_source="chat"),
+            )
+        assert exc_info.value.limit_type == "cost"
+        assert "no pricing" in exc_info.value.message.lower()
+
+    def test_fallback_local_persists_row_and_checks_local_budget(self, tmp_path) -> None:
+        mgr, db_mgr = _make_manager(tmp_path, include_ollama=True)
+        mgr.upsert_budget(
+            "deepseek-chat",
+            LlmTokenBudget(
+                model_id="deepseek-chat",
+                policy_mode="enforced",
+                daily_token_limit=50,
+                enforcement_mode="fallback_local",
+            ),
+        )
+        # Allow local fallback with tight limit that admits 1 call (~10 in + 1024 default out)
+        mgr.upsert_budget(
+            "ollama-local",
+            LlmTokenBudget(
+                model_id="ollama-local",
+                policy_mode="enforced",
+                daily_token_limit=1100,
+                max_output_tokens_per_request=50,
+                enforcement_mode="hard",
+            ),
+        )
+        attr = LlmCallAttribution(caller_source="chat", required_capabilities=["chat"])
+        handle = mgr.reserve("deepseek-chat", "deepseek", 10, attr)
+        assert handle is not None
+        assert handle.action == "fallback_local"
+        assert handle.model_id == "ollama-local"
+
+        # Persisted reservation row exists and can be finalized under ollama-local
+        with db_mgr.get_unit_of_work() as uow:
+            repo = uow.get_repository(PostgresLlmTokenUsageRepository)
+            stored = repo.get(handle.reservation_id)
+        assert stored is not None
+        assert stored.model_id == "ollama-local"
+        assert stored.status == "reserved"
+
+        mgr.finalize(
+            handle,
+            ExtractedTokenUsage(input_tokens=10, output_tokens=10, total_tokens=20),
+            status="completed",
+        )
+        assert mgr.get_budget_status("ollama-local").daily_tokens_used == 20
+
+        # If local model itself exceeds its budget, fallback fails with breach
+        mgr.upsert_budget(
+            "ollama-local",
+            LlmTokenBudget(
+                model_id="ollama-local",
+                policy_mode="enforced",
+                daily_token_limit=25,
+                max_output_tokens_per_request=50,
+                enforcement_mode="hard",
+            ),
+        )
+        with pytest.raises(TokenBudgetExceededError) as exc_info:
+            mgr.reserve("deepseek-chat", "deepseek", 10, attr)
+        assert exc_info.value.model_id == "ollama-local"
+
+    def test_global_yaml_budget_aggregates_across_models(self, tmp_path) -> None:
+        db_mgr = make_db_manager(str(tmp_path / "global_yaml.db"))
+        cfg = _build_llm_config(include_ollama=False)
+        cfg.default_budget.daily_token_limit = 220
+        pricing = LlmPricingService(cfg)
+        recorder = LlmUsageRecorder(db_mgr, pricing)
+        mgr = LlmTokenBudgetManager(cfg, db_mgr, pricing, recorder)
+        attr = LlmCallAttribution(caller_source="chat")
+
+        # Model 1 reserves 110 (10 in + 100 max_tokens out)
+        h1 = mgr.reserve("deepseek-chat", "deepseek", 10, attr)
+        assert h1 is not None
+
+        # Model 2 reserves 110 -> total 220 (fits)
+        h2 = mgr.reserve("groq-qwen", "groq", 10, attr)
+        assert h2 is not None
+
+        # Model 2 second call pushes aggregate over 220 -> rejected under global YAML cap
+        with pytest.raises(TokenBudgetExceededError):
+            mgr.reserve("groq-qwen", "groq", 10, attr)
+
+        assert mgr.get_budget_status("deepseek-chat").daily_tokens_used == 220
+
+    def test_window_token_limit_includes_reserved_output_tokens(self, tmp_path) -> None:
+        mgr, _ = _make_manager(tmp_path)
+        mgr.upsert_budget(
+            "deepseek-chat",
+            LlmTokenBudget(
+                model_id="deepseek-chat",
+                policy_mode="enforced",
+                daily_token_limit=120,
+                max_output_tokens_per_request=100,
+                enforcement_mode="hard",
+            ),
+        )
+        # 50 input <= 120, but 50 input + 100 output = 150 > 120 -> rejected
+        with pytest.raises(TokenBudgetExceededError) as exc_info:
+            mgr.reserve(
+                "deepseek-chat",
+                "deepseek",
+                50,
+                LlmCallAttribution(caller_source="chat"),
+            )
+        assert exc_info.value.limit_type == "tokens"
+        assert exc_info.value.window == "daily"
+
+    def test_concurrent_yaml_only_reservations_serialize(self, tmp_path) -> None:
+        import concurrent.futures
+
+        db_mgr = make_db_manager(str(tmp_path / "concurrent.db"))
+        cfg = _build_llm_config(include_ollama=False)
+        cfg.default_budget.daily_token_limit = 150
+        pricing = LlmPricingService(cfg)
+        recorder = LlmUsageRecorder(db_mgr, pricing)
+        mgr = LlmTokenBudgetManager(cfg, db_mgr, pricing, recorder)
+        attr = LlmCallAttribution(caller_source="chat")
+
+        def _try_reserve(_idx: int) -> bool:
+            try:
+                mgr.reserve("deepseek-chat", "deepseek", 10, attr)
+                return True
+            except TokenBudgetExceededError:
+                return False
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            outcomes = list(executor.map(_try_reserve, range(4)))
+
+        assert outcomes.count(True) == 1
+        assert outcomes.count(False) == 3
+
+    def test_storage_error_fails_closed_for_hard_policy_and_open_for_soft(self, tmp_path) -> None:
+        class _BrokenDbManager:
+            def get_unit_of_work(self):
+                raise RuntimeError("database offline")
+
+        hard_cfg = _build_llm_config(include_ollama=False)
+        hard_mgr = LlmTokenBudgetManager(
+            hard_cfg,
+            _BrokenDbManager(),  # type: ignore[arg-type]
+            LlmPricingService(hard_cfg),
+            LlmUsageRecorder(_BrokenDbManager(), LlmPricingService(hard_cfg)),  # type: ignore[arg-type]
+        )
+        with pytest.raises(TokenBudgetExceededError) as exc_info:
+            hard_mgr.reserve("deepseek-chat", "deepseek", 10, LlmCallAttribution(caller_source="chat"))
+        assert exc_info.value.limit_type == "storage"
+
+        soft_cfg = _build_llm_config(include_ollama=False)
+        soft_cfg.default_budget.enforcement_mode = "soft"
+        soft_mgr = LlmTokenBudgetManager(
+            soft_cfg,
+            _BrokenDbManager(),  # type: ignore[arg-type]
+            LlmPricingService(soft_cfg),
+            LlmUsageRecorder(_BrokenDbManager(), LlmPricingService(soft_cfg)),  # type: ignore[arg-type]
+        )
+        assert (
+            soft_mgr.reserve("deepseek-chat", "deepseek", 10, LlmCallAttribution(caller_source="chat"))
+            is None
+        )

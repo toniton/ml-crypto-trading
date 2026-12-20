@@ -32,31 +32,65 @@ class LlmPricingService:
             budget_override: Optional[LlmTokenBudget] = None,
     ) -> ModelPricingRates:
         """Resolve per-1M token rates from DB custom override, YAML catalog, or unpriced."""
+        model_cfg = self._find_model_config(model_id)
+        yaml_pricing = model_cfg.pricing if model_cfg is not None else None
+
         if budget_override is not None and (
             budget_override.custom_input_cost_per_1m is not None
             or budget_override.custom_output_cost_per_1m is not None
         ):
-            input_rate = budget_override.custom_input_cost_per_1m or Decimal("0")
-            output_rate = budget_override.custom_output_cost_per_1m or Decimal("0")
+            input_rate = (
+                budget_override.custom_input_cost_per_1m
+                if budget_override.custom_input_cost_per_1m is not None
+                else (yaml_pricing.input_cost_per_1m if yaml_pricing is not None else None)
+            )
+            output_rate = (
+                budget_override.custom_output_cost_per_1m
+                if budget_override.custom_output_cost_per_1m is not None
+                else (yaml_pricing.output_cost_per_1m if yaml_pricing is not None else None)
+            )
+            if input_rate is None or output_rate is None:
+                return ModelPricingRates(
+                    model_id=model_id,
+                    currency=budget_override.currency or "USD",
+                    pricing_version="unpriced",
+                    source="unpriced",
+                )
             cached_rate = (
                 budget_override.custom_cached_input_cost_per_1m
                 if budget_override.custom_cached_input_cost_per_1m is not None
-                else input_rate
+                else (
+                    yaml_pricing.cached_input_cost_per_1m
+                    if (
+                        budget_override.custom_input_cost_per_1m is None
+                        and yaml_pricing is not None
+                        and yaml_pricing.cached_input_cost_per_1m is not None
+                    )
+                    else input_rate
+                )
+            )
+            reasoning_rate = (
+                yaml_pricing.reasoning_cost_per_1m
+                if (
+                    budget_override.custom_output_cost_per_1m is None
+                    and yaml_pricing is not None
+                    and yaml_pricing.reasoning_cost_per_1m is not None
+                )
+                else output_rate
             )
             return ModelPricingRates(
                 model_id=model_id,
                 input_cost_per_1m=input_rate,
                 output_cost_per_1m=output_rate,
                 cached_input_cost_per_1m=cached_rate,
-                reasoning_cost_per_1m=output_rate,
+                reasoning_cost_per_1m=reasoning_rate,
                 currency=budget_override.currency or "USD",
                 pricing_version="custom",
                 source="custom_db",
             )
 
-        model_cfg = self._find_model_config(model_id)
-        if model_cfg is not None and model_cfg.pricing is not None:
-            pricing = model_cfg.pricing
+        if yaml_pricing is not None:
+            pricing = yaml_pricing
             cached_rate = (
                 pricing.cached_input_cost_per_1m
                 if pricing.cached_input_cost_per_1m is not None
@@ -93,7 +127,11 @@ class LlmPricingService:
     ) -> CostEstimate:
         """Compute estimated USD cost for extracted token usage."""
         rates = self.get_rates(model_id, budget_override=budget_override)
-        if rates.source == "unpriced" or rates.input_cost_per_1m is None:
+        if (
+            rates.source == "unpriced"
+            or rates.input_cost_per_1m is None
+            or rates.output_cost_per_1m is None
+        ):
             return CostEstimate(
                 estimated_cost=None,
                 currency=rates.currency,

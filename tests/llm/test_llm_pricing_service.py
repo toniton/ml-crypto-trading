@@ -112,3 +112,46 @@ class TestLlmPricingService:
         assert estimate.source == "unpriced"
         assert estimate.pricing_version == "unpriced"
         assert estimate.estimated_cost is None
+
+    def test_partial_custom_override_inherits_omitted_rate_from_yaml(self) -> None:
+        service = LlmPricingService(self._build_config())
+        override = LlmTokenBudget(
+            model_id="deepseek-chat",
+            custom_input_cost_per_1m=Decimal("1.00"),
+        )
+        usage = ExtractedTokenUsage(
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            total_tokens=2_000_000,
+        )
+
+        estimate = service.estimate_cost(
+            "deepseek-chat",
+            usage,
+            budget_override=override,
+        )
+
+        assert estimate.source == "custom_db"
+        # Input overridden to 1.00; output inherited from YAML (0.42)
+        assert estimate.estimated_cost == Decimal("1.42000000")
+
+    def test_partial_custom_override_on_unpriced_model_stays_unpriced(self) -> None:
+        service = LlmPricingService(self._build_config())
+        override = LlmTokenBudget(
+            model_id="custom-unknown-model",
+            custom_input_cost_per_1m=Decimal("1.00"),
+        )
+        usage = ExtractedTokenUsage(
+            input_tokens=100_000,
+            output_tokens=100_000,
+            total_tokens=200_000,
+        )
+
+        estimate = service.estimate_cost(
+            "custom-unknown-model",
+            usage,
+            budget_override=override,
+        )
+
+        assert estimate.source == "unpriced"
+        assert estimate.estimated_cost is None

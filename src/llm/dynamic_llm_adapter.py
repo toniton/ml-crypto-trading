@@ -44,6 +44,23 @@ class DynamicLlmAdapter(LlmAdapter):
             provider = ""
         return model_id, provider
 
+    def _effective_system_prompt(
+            self,
+            system_prompt: Optional[str],
+            adapter: Optional[LlmAdapter] = None,
+    ) -> str:
+        if system_prompt:
+            return system_prompt
+        target = adapter
+        if target is None:
+            try:
+                target = self._manager.get_active_adapter()
+            except (AttributeError, ValueError):
+                return ""
+        if isinstance(target, BaseLangChainAdapter):
+            return target.default_system_prompt
+        return ""
+
     @staticmethod
     def _build_prompt_text(
             prompt: str,
@@ -65,8 +82,12 @@ class DynamicLlmAdapter(LlmAdapter):
         if budget_mgr is None:
             return None, self._manager.get_active_adapter()
 
-        attribution: LlmCallAttribution = LlmCallContext.current().model_copy(
-            update={"operation": operation}
+        current = LlmCallContext.current()
+        caps = current.required_capabilities
+        if operation == "structured" and "structured_output" not in caps:
+            caps = (*caps, "structured_output")
+        attribution: LlmCallAttribution = current.model_copy(
+            update={"operation": operation, "required_capabilities": caps}
         )
         model_id, provider = self._active_model_and_provider()
         est_input = ProviderUsageMapper.estimate_tokens_from_text(prompt_text)
@@ -126,11 +147,13 @@ class DynamicLlmAdapter(LlmAdapter):
             history: Optional[List[ChatTurn]] = None,
             system_prompt: Optional[str] = None,
     ) -> str:
-        full_prompt = self._build_prompt_text(prompt, history, system_prompt)
+        effective_sys = self._effective_system_prompt(system_prompt)
+        full_prompt = self._build_prompt_text(prompt, history, effective_sys)
         handle, adapter = self._reserve_for_call(full_prompt, operation="generate")
         completion_text = ""
         failed = False
         started = time.perf_counter()
+        failover_adapter_candidate: Optional[LlmAdapter] = None
         with BaseLangChainAdapter.collect_usage() as turn_usages:
             try:
                 try:
@@ -143,14 +166,12 @@ class DynamicLlmAdapter(LlmAdapter):
                     raise
                 except Exception as exc:  # pylint: disable=broad-except
                     if self._should_failover(exc):
-                        fallback = self._try_failover(exc)
-                        if fallback is not None:
-                            completion_text = fallback.generate(
-                                prompt=prompt, history=history, system_prompt=system_prompt
-                            )
-                            return completion_text
-                    failed = True
-                    raise
+                        failover_adapter_candidate = self._try_failover(exc)
+                        if failover_adapter_candidate is not None:
+                            failed = True
+                    if failover_adapter_candidate is None:
+                        failed = True
+                        raise
             finally:
                 duration_ms = (time.perf_counter() - started) * 1000.0
                 self._finalize_call(
@@ -162,17 +183,49 @@ class DynamicLlmAdapter(LlmAdapter):
                     duration_ms=duration_ms,
                 )
 
+        failover_sys = self._effective_system_prompt(
+            system_prompt, adapter=failover_adapter_candidate
+        )
+        failover_prompt = self._build_prompt_text(prompt, history, failover_sys)
+        failover_handle, failover_adapter = self._reserve_for_call(
+            failover_prompt, operation="generate"
+        )
+        failover_completion = ""
+        failover_failed = False
+        failover_started = time.perf_counter()
+        with BaseLangChainAdapter.collect_usage() as failover_usages:
+            try:
+                failover_completion = failover_adapter.generate(
+                    prompt=prompt, history=history, system_prompt=system_prompt
+                )
+                return failover_completion
+            except Exception:
+                failover_failed = True
+                raise
+            finally:
+                failover_duration_ms = (time.perf_counter() - failover_started) * 1000.0
+                self._finalize_call(
+                    handle=failover_handle,
+                    turn_usages=failover_usages,
+                    prompt_text=failover_prompt,
+                    completion_text=failover_completion,
+                    failed=failover_failed,
+                    duration_ms=failover_duration_ms,
+                )
+
     async def stream(
             self,
             prompt: str,
             history: Optional[List[ChatTurn]] = None,
             system_prompt: Optional[str] = None,
     ) -> AsyncIterator[str]:
-        full_prompt = self._build_prompt_text(prompt, history, system_prompt)
+        effective_sys = self._effective_system_prompt(system_prompt)
+        full_prompt = self._build_prompt_text(prompt, history, effective_sys)
         handle, adapter = self._reserve_for_call(full_prompt, operation="stream")
         chunks: list[str] = []
         failed = False
         started = time.perf_counter()
+        failover_adapter_candidate: Optional[LlmAdapter] = None
         with BaseLangChainAdapter.collect_usage() as turn_usages:
             try:
                 try:
@@ -181,21 +234,18 @@ class DynamicLlmAdapter(LlmAdapter):
                     ):
                         chunks.append(chunk)
                         yield chunk
+                    return
                 except TokenBudgetExceededError:
                     failed = True
                     raise
                 except Exception as exc:  # pylint: disable=broad-except
                     if self._should_failover(exc):
-                        fallback = self._try_failover(exc)
-                        if fallback is not None:
-                            async for chunk in fallback.stream(
-                                prompt=prompt, history=history, system_prompt=system_prompt
-                            ):
-                                chunks.append(chunk)
-                                yield chunk
-                            return
-                    failed = True
-                    raise
+                        failover_adapter_candidate = self._try_failover(exc)
+                        if failover_adapter_candidate is not None:
+                            failed = True
+                    if failover_adapter_candidate is None:
+                        failed = True
+                        raise
             except BaseException:
                 failed = True
                 raise
@@ -208,6 +258,39 @@ class DynamicLlmAdapter(LlmAdapter):
                     completion_text="".join(chunks),
                     failed=failed,
                     duration_ms=duration_ms,
+                )
+
+        if failover_adapter_candidate is None:
+            return
+        failover_sys = self._effective_system_prompt(
+            system_prompt, adapter=failover_adapter_candidate
+        )
+        failover_prompt = self._build_prompt_text(prompt, history, failover_sys)
+        failover_handle, failover_adapter = self._reserve_for_call(
+            failover_prompt, operation="stream"
+        )
+        failover_chunks: list[str] = []
+        failover_failed = False
+        failover_started = time.perf_counter()
+        with BaseLangChainAdapter.collect_usage() as failover_usages:
+            try:
+                async for chunk in failover_adapter.stream(
+                    prompt=prompt, history=history, system_prompt=system_prompt
+                ):
+                    failover_chunks.append(chunk)
+                    yield chunk
+            except BaseException:
+                failover_failed = True
+                raise
+            finally:
+                failover_duration_ms = (time.perf_counter() - failover_started) * 1000.0
+                self._finalize_call(
+                    handle=failover_handle,
+                    turn_usages=failover_usages,
+                    prompt_text=failover_prompt,
+                    completion_text="".join(failover_chunks),
+                    failed=failover_failed,
+                    duration_ms=failover_duration_ms,
                 )
 
     def bind_tools(self, tools: List[BaseTool]) -> None:
@@ -224,6 +307,7 @@ class DynamicLlmAdapter(LlmAdapter):
         completion_text = ""
         failed = False
         started = time.perf_counter()
+        failover_adapter_candidate: Optional[LlmAdapter] = None
         with BaseLangChainAdapter.collect_usage() as turn_usages:
             try:
                 try:
@@ -237,15 +321,12 @@ class DynamicLlmAdapter(LlmAdapter):
                     raise
                 except Exception as exc:  # pylint: disable=broad-except
                     if self._should_failover(exc):
-                        fallback = self._try_failover(exc)
-                        if fallback is not None:
-                            result = fallback.generate_structured(
-                                schema=schema, prompt=prompt, system_prompt=system_prompt
-                            )
-                            completion_text = str(result)
-                            return result
-                    failed = True
-                    raise
+                        failover_adapter_candidate = self._try_failover(exc)
+                        if failover_adapter_candidate is not None:
+                            failed = True
+                    if failover_adapter_candidate is None:
+                        failed = True
+                        raise
             finally:
                 duration_ms = (time.perf_counter() - started) * 1000.0
                 self._finalize_call(
@@ -255,6 +336,33 @@ class DynamicLlmAdapter(LlmAdapter):
                     completion_text=completion_text,
                     failed=failed,
                     duration_ms=duration_ms,
+                )
+
+        failover_handle, failover_adapter = self._reserve_for_call(
+            full_prompt, operation="structured"
+        )
+        failover_completion = ""
+        failover_failed = False
+        failover_started = time.perf_counter()
+        with BaseLangChainAdapter.collect_usage() as failover_usages:
+            try:
+                result = failover_adapter.generate_structured(
+                    schema=schema, prompt=prompt, system_prompt=system_prompt
+                )
+                failover_completion = str(result)
+                return result
+            except Exception:
+                failover_failed = True
+                raise
+            finally:
+                failover_duration_ms = (time.perf_counter() - failover_started) * 1000.0
+                self._finalize_call(
+                    handle=failover_handle,
+                    turn_usages=failover_usages,
+                    prompt_text=full_prompt,
+                    completion_text=failover_completion,
+                    failed=failover_failed,
+                    duration_ms=failover_duration_ms,
                 )
 
     @staticmethod

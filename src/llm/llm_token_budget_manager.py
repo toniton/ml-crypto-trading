@@ -3,8 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import threading
 from typing import Any, Optional
 import uuid
+
+from sqlalchemy import text
 
 from src.configuration.llm_config import LlmConfig, LlmModelConfig, LlmProvider
 from src.core.interfaces.database_manager import DatabaseManager
@@ -14,6 +17,7 @@ from src.database.repositories.providers.postgres_llm_token_budget_repository im
 from src.database.repositories.providers.postgres_llm_token_usage_repository import (
     PostgresLlmTokenUsageRepository,
 )
+from src.database.tenant_context import TenantContext
 from src.entities.llm_token_budget import (
     BudgetHealthStatus,
     EffectiveBudgetPolicy,
@@ -46,7 +50,7 @@ class _ReservationRequest:
     attribution: LlmCallAttribution
     policy: EffectiveBudgetPolicy
     est_usage: ExtractedTokenUsage
-    est_cost: Decimal
+    est_cost: Optional[Decimal]
     pricing_version: str
     now: datetime
 
@@ -99,6 +103,31 @@ class TokenBudgetExceededError(RuntimeError):
 class LlmTokenBudgetManager(ApplicationLoggingMixin):
     """Manages LLM token/monetary policies, atomic reservations, and live status."""
 
+    _TENANT_LOCKS_GUARD = threading.Lock()
+    _TENANT_LOCKS: dict[str, threading.RLock] = {}
+
+    @classmethod
+    def _get_tenant_lock(cls, tenant_id: str) -> threading.RLock:
+        with cls._TENANT_LOCKS_GUARD:
+            lock = cls._TENANT_LOCKS.get(tenant_id)
+            if lock is None:
+                lock = threading.RLock()
+                cls._TENANT_LOCKS[tenant_id] = lock
+            return lock
+
+    @staticmethod
+    def _acquire_pg_advisory_lock(uow: Any, lock_key: str) -> None:
+        try:
+            session = uow.session
+            bind = session.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                    {"lock_key": lock_key},
+                )
+        except AttributeError:
+            return
+
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             llm_config: LlmConfig,
@@ -138,10 +167,12 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             model_id: str,
             row: LlmTokenBudget,
             source: str,
+            scope: str,
     ) -> EffectiveBudgetPolicy:
         return EffectiveBudgetPolicy(
             model_id=model_id,
             source=source,  # type: ignore[arg-type]
+            scope=scope,  # type: ignore[arg-type]
             policy_mode=row.policy_mode,
             daily_cost_limit=row.daily_cost_limit,
             monthly_cost_limit=row.monthly_cost_limit,
@@ -155,19 +186,10 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             currency=row.currency,
         )
 
-    def _resolve_policy_with_rows(
-            self,
-            model_id: str,
-            model_row: Optional[LlmTokenBudget],
-            global_row: Optional[LlmTokenBudget],
-    ) -> EffectiveBudgetPolicy:
-        if model_row is not None and model_row.policy_mode != "inherit":
-            return self._policy_from_row(model_id, model_row, "model")
-
+    def _resolve_yaml_fallback_policy(self, model_id: str) -> EffectiveBudgetPolicy:
         model_cfg = self._find_model_config(model_id)
         if (
-            model_row is None
-            and model_cfg is not None
+            model_cfg is not None
             and model_cfg.default_budget is not None
             and model_cfg.default_budget.policy_mode != "inherit"
         ):
@@ -175,6 +197,7 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             return EffectiveBudgetPolicy(
                 model_id=model_id,
                 source="yaml",
+                scope="model",
                 policy_mode=db_default.policy_mode,
                 daily_cost_limit=db_default.daily_cost_limit,
                 monthly_cost_limit=db_default.monthly_cost_limit,
@@ -188,20 +211,6 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             )
 
         if (
-            global_row is not None
-            and global_row.policy_mode != "inherit"
-            and model_id != GLOBAL_BUDGET_MODEL_ID
-        ):
-            return self._policy_from_row(model_id, global_row, "global")
-
-        if (
-            global_row is not None
-            and model_id == GLOBAL_BUDGET_MODEL_ID
-            and global_row.policy_mode != "inherit"
-        ):
-            return self._policy_from_row(model_id, global_row, "global")
-
-        if (
             self._llm_config.default_budget is not None
             and self._llm_config.default_budget.policy_mode != "inherit"
         ):
@@ -209,6 +218,7 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             return EffectiveBudgetPolicy(
                 model_id=model_id,
                 source="yaml",
+                scope="global",
                 policy_mode=yaml_global.policy_mode,
                 daily_cost_limit=yaml_global.daily_cost_limit,
                 monthly_cost_limit=yaml_global.monthly_cost_limit,
@@ -224,6 +234,71 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
         return EffectiveBudgetPolicy(
             model_id=model_id,
             source="default",
+            scope="global",
+            policy_mode="unlimited",
+        )
+
+    def _resolve_policy_with_rows(
+            self,
+            model_id: str,
+            model_row: Optional[LlmTokenBudget],
+            global_row: Optional[LlmTokenBudget],
+    ) -> EffectiveBudgetPolicy:
+        if model_row is not None and model_row.policy_mode != "inherit":
+            return self._policy_from_row(model_id, model_row, "model", "model")
+
+        model_cfg = self._find_model_config(model_id)
+        if (
+            model_row is None
+            and model_cfg is not None
+            and model_cfg.default_budget is not None
+            and model_cfg.default_budget.policy_mode != "inherit"
+        ):
+            db_default = model_cfg.default_budget
+            return EffectiveBudgetPolicy(
+                model_id=model_id,
+                source="yaml",
+                scope="model",
+                policy_mode=db_default.policy_mode,
+                daily_cost_limit=db_default.daily_cost_limit,
+                monthly_cost_limit=db_default.monthly_cost_limit,
+                daily_token_limit=db_default.daily_token_limit,
+                monthly_token_limit=db_default.monthly_token_limit,
+                max_input_tokens_per_request=db_default.max_input_tokens_per_request,
+                max_output_tokens_per_request=db_default.max_output_tokens_per_request,
+                warning_threshold_pct=db_default.warning_threshold_pct,
+                background_reserve_pct=db_default.background_reserve_pct,
+                enforcement_mode=db_default.enforcement_mode,
+            )
+
+        if global_row is not None and global_row.policy_mode != "inherit":
+            return self._policy_from_row(model_id, global_row, "global", "global")
+
+        if (
+            self._llm_config.default_budget is not None
+            and self._llm_config.default_budget.policy_mode != "inherit"
+        ):
+            yaml_global = self._llm_config.default_budget
+            return EffectiveBudgetPolicy(
+                model_id=model_id,
+                source="yaml",
+                scope="global",
+                policy_mode=yaml_global.policy_mode,
+                daily_cost_limit=yaml_global.daily_cost_limit,
+                monthly_cost_limit=yaml_global.monthly_cost_limit,
+                daily_token_limit=yaml_global.daily_token_limit,
+                monthly_token_limit=yaml_global.monthly_token_limit,
+                max_input_tokens_per_request=yaml_global.max_input_tokens_per_request,
+                max_output_tokens_per_request=yaml_global.max_output_tokens_per_request,
+                warning_threshold_pct=yaml_global.warning_threshold_pct,
+                background_reserve_pct=yaml_global.background_reserve_pct,
+                enforcement_mode=yaml_global.enforcement_mode,
+            )
+
+        return EffectiveBudgetPolicy(
+            model_id=model_id,
+            source="default",
+            scope="global",
             policy_mode="unlimited",
         )
 
@@ -273,28 +348,46 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             used: WindowUsageTotals,
             cost_limit: Optional[Decimal],
             token_limit: Optional[int],
-            est_cost: Decimal,
+            est_cost: Optional[Decimal],
             est_tokens: int,
             reserve_ratio: Decimal,
             reset_iso: str,
             currency: str,
     ) -> Optional[TokenBudgetExceededError]:
-        if cost_limit is not None and used.estimated_cost + est_cost > cost_limit * reserve_ratio:
-            return TokenBudgetExceededError(
-                message=(
-                    f"{window.title()} AI spend limit (${float(cost_limit):.2f}) "
-                    f"reached for {model_id}. Resets at {reset_iso}."
-                ),
-                model_id=model_id,
-                window=window,
-                limit_type="cost",
-                used_tokens=used.total_tokens,
-                limit_tokens=token_limit,
-                used_cost=used.estimated_cost,
-                limit_cost=cost_limit,
-                reset_at=reset_iso,
-                currency=currency,
-            )
+        if cost_limit is not None:
+            if est_cost is None:
+                return TokenBudgetExceededError(
+                    message=(
+                        f"Model '{model_id}' has no pricing configured and cannot be checked "
+                        f"against the {window} AI spend limit (${float(cost_limit):.2f}). "
+                        "Configure model pricing or use token limits."
+                    ),
+                    model_id=model_id,
+                    window=window,
+                    limit_type="cost",
+                    used_tokens=used.total_tokens,
+                    limit_tokens=token_limit,
+                    used_cost=used.estimated_cost,
+                    limit_cost=cost_limit,
+                    reset_at=reset_iso,
+                    currency=currency,
+                )
+            if used.estimated_cost + est_cost > cost_limit * reserve_ratio:
+                return TokenBudgetExceededError(
+                    message=(
+                        f"{window.title()} AI spend limit (${float(cost_limit):.2f}) "
+                        f"reached for {model_id}. Resets at {reset_iso}."
+                    ),
+                    model_id=model_id,
+                    window=window,
+                    limit_type="cost",
+                    used_tokens=used.total_tokens,
+                    limit_tokens=token_limit,
+                    used_cost=used.estimated_cost,
+                    limit_cost=cost_limit,
+                    reset_at=reset_iso,
+                    currency=currency,
+                )
         if token_limit is not None and used.total_tokens + est_tokens > int(
             Decimal(token_limit) * reserve_ratio
         ):
@@ -322,25 +415,26 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             attribution: LlmCallAttribution,
             daily_used: WindowUsageTotals,
             monthly_used: WindowUsageTotals,
-            est_tokens: int,
-            est_cost: Decimal,
+            est_input_tokens: int,
+            est_total_tokens: int,
+            est_cost: Optional[Decimal],
             daily_reset: datetime,
             monthly_reset: datetime,
     ) -> Optional[TokenBudgetExceededError]:
         if (
             policy.max_input_tokens_per_request is not None
-            and est_tokens > policy.max_input_tokens_per_request
+            and est_input_tokens > policy.max_input_tokens_per_request
         ):
             return TokenBudgetExceededError(
                 message=(
-                    f"Estimated request size ({est_tokens:,} tokens) exceeds the "
+                    f"Estimated request size ({est_input_tokens:,} tokens) exceeds the "
                     f"per-request limit ({policy.max_input_tokens_per_request:,} tokens) "
                     f"for {model_id}."
                 ),
                 model_id=model_id,
                 window="request",
                 limit_type="tokens",
-                used_tokens=est_tokens,
+                used_tokens=est_input_tokens,
                 limit_tokens=policy.max_input_tokens_per_request,
                 currency=policy.currency,
             )
@@ -348,10 +442,10 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
         ratio = self._reserve_ratio(policy, attribution)
         return self._check_single_window(
             model_id, "daily", daily_used, policy.daily_cost_limit, policy.daily_token_limit,
-            est_cost, est_tokens, ratio, daily_reset.isoformat(), policy.currency,
+            est_cost, est_total_tokens, ratio, daily_reset.isoformat(), policy.currency,
         ) or self._check_single_window(
             model_id, "monthly", monthly_used, policy.monthly_cost_limit, policy.monthly_token_limit,
-            est_cost, est_tokens, ratio, monthly_reset.isoformat(), policy.currency,
+            est_cost, est_total_tokens, ratio, monthly_reset.isoformat(), policy.currency,
         )
 
     def _build_estimated_usage(
@@ -360,7 +454,7 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             estimated_input_tokens: int,
             policy: EffectiveBudgetPolicy,
             model_row: Optional[LlmTokenBudget],
-    ) -> tuple[ExtractedTokenUsage, Decimal, Optional[str]]:
+    ) -> tuple[ExtractedTokenUsage, Optional[Decimal], Optional[str]]:
         model_cfg = self._find_model_config(model_id)
         est_output = (
             policy.max_output_tokens_per_request
@@ -380,42 +474,78 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             usage=est_usage,
             budget_override=model_row,
         )
-        return est_usage, est_cost_res.estimated_cost or Decimal("0"), est_cost_res.pricing_version
+        return est_usage, est_cost_res.estimated_cost, est_cost_res.pricing_version
 
-    def _resolve_enforcement(
+    def _reserve_local_fallback(
             self,
-            policy: EffectiveBudgetPolicy,
+            budget_repo: PostgresLlmTokenBudgetRepository,
+            usage_repo: PostgresLlmTokenUsageRepository,
+            req: _ReservationRequest,
             breach: TokenBudgetExceededError,
-            attribution: LlmCallAttribution,
-    ) -> tuple[str, Optional[str], Optional[ReservationHandle]]:
-        if policy.enforcement_mode == "soft":
-            return "soft_warning", breach.message, None
-        if policy.enforcement_mode == "fallback_local":
-            candidate = self._find_compatible_local_fallback(attribution)
-            if candidate is None:
-                raise breach
-            handle = ReservationHandle(
-                reservation_id=uuid.uuid4().hex,
-                request_id=attribution.request_id or uuid.uuid4().hex,
-                model_id=candidate,
-                provider=LlmProvider.OLLAMA.value,
-                action="fallback_local",
-                fallback_model_id=candidate,
-                warning_message=(
-                    f"Switched to local model '{candidate}' because {breach.message}"
-                ),
-                estimated_reserved_tokens=0,
-                estimated_reserved_cost=Decimal("0"),
-            )
-            return "fallback_local", None, handle
-        raise breach
+    ) -> ReservationHandle:
+        candidate = self._find_compatible_local_fallback(req.attribution)
+        if candidate is None:
+            raise breach
 
-    def _persist_reservation(
+        rows_valid, model_row, global_row = self._load_locked_rows(budget_repo, candidate)
+        if not rows_valid:
+            raise breach
+
+        cand_policy = self._resolve_policy_with_rows(candidate, model_row, global_row)
+        cand_usage, cand_cost, cand_pricing_version = self._build_estimated_usage(
+            candidate, req.estimated_input_tokens, cand_policy, model_row
+        )
+        cand_req = _ReservationRequest(
+            model_id=candidate,
+            provider=LlmProvider.OLLAMA.value,
+            estimated_input_tokens=req.estimated_input_tokens,
+            attribution=req.attribution,
+            policy=cand_policy,
+            est_usage=cand_usage,
+            est_cost=cand_cost,
+            pricing_version=cand_pricing_version or "unpriced",
+            now=req.now,
+        )
+        if cand_policy.policy_mode == "enforced":
+            day_start, day_reset = self._utc_day_bounds(cand_req.now)
+            month_start, month_reset = self._utc_month_bounds(cand_req.now)
+            scope_model = candidate if cand_policy.scope == "model" else None
+            daily_used = usage_repo.sum_window_usage(scope_model, day_start, cand_req.now)
+            monthly_used = usage_repo.sum_window_usage(scope_model, month_start, cand_req.now)
+            if isinstance(daily_used, WindowUsageTotals) and isinstance(
+                monthly_used, WindowUsageTotals
+            ):
+                cand_breach = self._check_window_breach(
+                    candidate,
+                    cand_policy,
+                    cand_req.attribution,
+                    daily_used,
+                    monthly_used,
+                    max(1, cand_req.estimated_input_tokens),
+                    cand_req.est_usage.total_tokens,
+                    cand_cost,
+                    day_reset,
+                    month_reset,
+                )
+                if cand_breach is not None:
+                    raise cand_breach
+
+        warning_msg = f"Switched to local model '{candidate}' because {breach.message}"
+        return self._persist_reservation(
+            usage_repo,
+            cand_req,
+            action="fallback_local",
+            warning_msg=warning_msg,
+            fallback_model_id=candidate,
+        )
+
+    def _persist_reservation(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             usage_repo: PostgresLlmTokenUsageRepository,
             req: _ReservationRequest,
             action: str,
             warning_msg: Optional[str],
+            fallback_model_id: Optional[str] = None,
     ) -> ReservationHandle:
         model_cfg = self._find_model_config(req.model_id)
         timeout_sec = int(model_cfg.timeout) if (model_cfg and model_cfg.timeout) else 120
@@ -452,12 +582,14 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             provider=req.provider,
             action=action,  # type: ignore[arg-type]
             warning_message=warning_msg,
+            fallback_model_id=fallback_model_id,
             estimated_reserved_tokens=req.est_usage.total_tokens,
-            estimated_reserved_cost=req.est_cost,
+            estimated_reserved_cost=req.est_cost or Decimal("0"),
         )
 
     def _evaluate_policy_for_reservation(
             self,
+            budget_repo: PostgresLlmTokenBudgetRepository,
             usage_repo: PostgresLlmTokenUsageRepository,
             req: _ReservationRequest,
     ) -> tuple[bool, str, Optional[str], Optional[ReservationHandle]]:
@@ -466,7 +598,7 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
 
         day_start, day_reset = self._utc_day_bounds(req.now)
         month_start, month_reset = self._utc_month_bounds(req.now)
-        scope_model = req.model_id if req.policy.source in ("model", "yaml") else None
+        scope_model = req.model_id if req.policy.scope == "model" else None
         daily_used = usage_repo.sum_window_usage(scope_model, day_start, req.now)
         monthly_used = usage_repo.sum_window_usage(scope_model, month_start, req.now)
         if not isinstance(daily_used, WindowUsageTotals) or not isinstance(
@@ -475,15 +607,27 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             return False, "allow", None, None
 
         breach = self._check_window_breach(
-            req.model_id, req.policy, req.attribution, daily_used, monthly_used,
-            max(1, req.estimated_input_tokens), req.est_cost, day_reset, month_reset,
+            req.model_id,
+            req.policy,
+            req.attribution,
+            daily_used,
+            monthly_used,
+            max(1, req.estimated_input_tokens),
+            req.est_usage.total_tokens,
+            req.est_cost,
+            day_reset,
+            month_reset,
         )
         if breach is None:
             return True, "allow", None, None
-        action, warning_msg, fallback_handle = self._resolve_enforcement(
-            req.policy, breach, req.attribution
-        )
-        return True, action, warning_msg, fallback_handle
+        if req.policy.enforcement_mode == "soft":
+            return True, "soft_warning", breach.message, None
+        if req.policy.enforcement_mode == "fallback_local":
+            fallback_handle = self._reserve_local_fallback(
+                budget_repo, usage_repo, req, breach
+            )
+            return True, "fallback_local", None, fallback_handle
+        raise breach
 
     @staticmethod
     def _load_locked_rows(
@@ -511,20 +655,27 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             attribution: LlmCallAttribution,
     ) -> Optional[ReservationHandle]:
         now = datetime.now(timezone.utc)
-        rows_valid, model_row, global_row = self._load_locked_rows(
-            uow.get_repository(PostgresLlmTokenBudgetRepository),
-            model_id,
-        )
+        budget_repo = uow.get_repository(PostgresLlmTokenBudgetRepository)
+        rows_valid, model_row, global_row = self._load_locked_rows(budget_repo, model_id)
         if not rows_valid:
             return None
 
         usage_repo = uow.get_repository(PostgresLlmTokenUsageRepository)
         policy = self._resolve_policy_with_rows(model_id, model_row, global_row)
+        if policy.policy_mode == "enforced" and (
+            (policy.scope == "model" and model_row is None)
+            or (policy.scope == "global" and global_row is None)
+        ):
+            tenant_id = TenantContext.get_current_tenant_id()
+            lock_scope = GLOBAL_BUDGET_MODEL_ID if policy.scope == "global" else model_id
+            self._acquire_pg_advisory_lock(uow, f"llm_budget:{tenant_id}:{lock_scope}")
+
         usage_repo.expire_stale_reservations(now)
         est_usage, est_cost, pricing_version = self._build_estimated_usage(
             model_id, estimated_input_tokens, policy, model_row
         )
         return self._execute_reservation_step(
+            budget_repo,
             usage_repo,
             _ReservationRequest(
                 model_id=model_id,
@@ -541,11 +692,12 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
 
     def _execute_reservation_step(
             self,
+            budget_repo: PostgresLlmTokenBudgetRepository,
             usage_repo: PostgresLlmTokenUsageRepository,
             req: _ReservationRequest,
     ) -> Optional[ReservationHandle]:
         valid, action, warning_msg, fallback = self._evaluate_policy_for_reservation(
-            usage_repo, req
+            budget_repo, usage_repo, req
         )
         if not valid:
             return None
@@ -586,18 +738,38 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
         """Atomically verify budgets and reserve estimated max consumption in DB."""
         handle: Optional[ReservationHandle] = None
         breach_to_raise: Optional[TokenBudgetExceededError] = None
+        tenant_lock = self._get_tenant_lock(TenantContext.get_current_tenant_id())
         try:
-            with self._db_manager.get_unit_of_work() as uow:
-                handle = self._reserve_in_uow(
-                    uow, model_id, provider, estimated_input_tokens, attribution
-                )
+            with tenant_lock:
+                with self._db_manager.get_unit_of_work() as uow:
+                    handle = self._reserve_in_uow(
+                        uow, model_id, provider, estimated_input_tokens, attribution
+                    )
         except TokenBudgetExceededError as exc:
             breach_to_raise = exc
         except Exception as exc:  # pylint: disable=broad-except
+            yaml_policy = self._resolve_yaml_fallback_policy(model_id)
+            if (
+                yaml_policy.policy_mode in ("unlimited", "disabled")
+                or yaml_policy.enforcement_mode == "soft"
+            ):
+                self.app_logger.warning(
+                    "Token budget pre-flight bypassed due to storage error: %s", exc
+                )
+                return None
             self.app_logger.warning(
-                "Token budget pre-flight bypassed due to storage error: %s", exc
+                "Token budget pre-flight failing closed due to storage error: %s", exc
             )
-            return None
+            breach_to_raise = TokenBudgetExceededError(
+                message=(
+                    f"AI budget ledger is temporarily unavailable; blocking call for "
+                    f"{model_id} under hard enforcement."
+                ),
+                model_id=model_id,
+                window="daily",
+                limit_type="storage",
+                currency=yaml_policy.currency,
+            )
 
         if breach_to_raise is not None:
             if self._metrics_collector is not None:
@@ -699,7 +871,7 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
         rates = self._pricing_service.get_rates(model_id, budget_override=model_row)
         scope_model = (
             model_id
-            if (model_id != GLOBAL_BUDGET_MODEL_ID and policy.source in ("model", "yaml"))
+            if (model_id != GLOBAL_BUDGET_MODEL_ID and policy.scope == "model")
             else None
         )
         return (

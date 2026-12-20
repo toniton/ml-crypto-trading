@@ -68,6 +68,11 @@ class BaseLangChainAdapter(LlmAdapter, ABC):
         self._provider_name = provider_name
         self._preferred_structured_method: Optional[str] = None
 
+    @property
+    def default_system_prompt(self) -> str:
+        """Return the adapter's default system prompt used when callers omit one."""
+        return self._system_prompt
+
     @classmethod
     @contextmanager
     def collect_usage(cls) -> Iterator[List[ExtractedTokenUsage]]:

@@ -46,6 +46,7 @@ class EffectiveBudgetPolicy(BaseModel):
 
     model_id: str
     source: Literal["model", "global", "yaml", "default"]
+    scope: Literal["model", "global"] = "model"
     policy_mode: PolicyMode
     daily_cost_limit: Optional[Decimal] = None
     monthly_cost_limit: Optional[Decimal] = None

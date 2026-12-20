@@ -24,7 +24,8 @@ class TestProviderUsageMapper:
         usage = ProviderUsageMapper.extract("deepseek", msg)
 
         assert usage.input_tokens == 1200
-        assert usage.output_tokens == 350
+        # OpenAI-compatible output_tokens (350) includes reasoning (120) -> disjoint 230 + 120
+        assert usage.output_tokens == 230
         assert usage.cached_input_tokens == 400
         assert usage.reasoning_tokens == 120
         assert usage.total_tokens == 1550
@@ -47,7 +48,8 @@ class TestProviderUsageMapper:
         usage = ProviderUsageMapper.extract("groq", msg)
 
         assert usage.input_tokens == 800
-        assert usage.output_tokens == 200
+        # Groq completion_tokens (200) includes reasoning_tokens (50) -> disjoint 150 + 50
+        assert usage.output_tokens == 150
         assert usage.cached_input_tokens == 150
         assert usage.reasoning_tokens == 50
         assert usage.total_tokens == 1000
@@ -131,3 +133,28 @@ class TestProviderUsageMapper:
         assert merged.reasoning_tokens == 15
         assert merged.total_tokens == 350
         assert merged.is_estimated is True
+
+    def test_merged_langchain_and_response_metadata_does_not_double_count_reasoning(self) -> None:
+        msg = AIMessage(
+            content="done",
+            usage_metadata={
+                "input_tokens": 100,
+                "output_tokens": 80,
+                "total_tokens": 180,
+            },
+            response_metadata={
+                "token_usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 80,
+                    "total_tokens": 180,
+                    "completion_tokens_details": {"reasoning_tokens": 30},
+                }
+            },
+        )
+
+        usage = ProviderUsageMapper.extract("deepseek", msg)
+
+        assert usage.input_tokens == 100
+        assert usage.output_tokens == 50
+        assert usage.reasoning_tokens == 30
+        assert usage.total_tokens == 180
