@@ -183,3 +183,58 @@ class TestLlmBudgetRoutes:
         assert payload["code"] == "TOKEN_BUDGET_EXCEEDED"
         assert payload["model_id"] == "groq-qwen"
         assert payload["window"] == "request"
+
+    def test_budget_mutation_refreshes_active_adapter_when_affected(
+            self,
+            budget_client,
+            monkeypatch,
+    ) -> None:
+        refresh_calls: list[str] = []
+        llm_manager = budget_client.app.state.llm_manager
+        orig_rebuild = llm_manager.rebuild_active_adapter
+
+        def _tracking_rebuild():
+            refresh_calls.append(llm_manager.active_model_id)
+            return orig_rebuild()
+
+        monkeypatch.setattr(llm_manager, "rebuild_active_adapter", _tracking_rebuild)
+
+        # Updating active model refreshes adapter
+        res_model = budget_client.put(
+            "/api/v1/llm/budgets/groq-qwen",
+            json={
+                "policy_mode": "enforced",
+                "max_output_tokens_per_request": 256,
+                "enforcement_mode": "hard",
+            },
+        )
+        assert res_model.status_code == 200
+        assert len(refresh_calls) == 1
+
+        # Updating unrelated model does NOT refresh active adapter
+        res_other = budget_client.put(
+            "/api/v1/llm/budgets/ollama-local",
+            json={
+                "policy_mode": "unlimited",
+            },
+        )
+        assert res_other.status_code == 200
+        assert len(refresh_calls) == 1
+
+        # Updating __global__ refreshes active adapter
+        res_global = budget_client.put(
+            f"/api/v1/llm/budgets/{GLOBAL_BUDGET_MODEL_ID}",
+            json={
+                "policy_mode": "enforced",
+                "max_output_tokens_per_request": 512,
+                "enforcement_mode": "hard",
+            },
+        )
+        assert res_global.status_code == 200
+        assert len(refresh_calls) == 2
+
+        # Deleting active model override refreshes adapter
+        res_del = budget_client.delete("/api/v1/llm/budgets/groq-qwen")
+        assert res_del.status_code == 200
+        assert res_del.json()["deleted"] is True
+        assert len(refresh_calls) == 3

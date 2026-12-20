@@ -151,6 +151,33 @@ class ProviderUsageMapper:
 
         return None
 
+    @staticmethod
+    def _normalize_disjoint_output(
+            provider: str,
+            inp: int,
+            raw_out: int,
+            reasoning: int,
+            total: int,
+    ) -> tuple[int, int, int]:
+        """Split output and reasoning tokens into disjoint buckets without double-counting."""
+        if reasoning <= 0:
+            return raw_out, 0, total or (inp + raw_out)
+
+        normalized_provider = provider.strip().lower()
+        if normalized_provider == "gemini":
+            # Gemini reports candidates_token_count and thoughts_token_count separately,
+            # unless LangChain folded thoughts into output_tokens so inp + raw_out == total.
+            if total > 0 and inp + raw_out == total and raw_out >= reasoning:
+                visible_out = raw_out - reasoning
+                return visible_out, reasoning, total
+            return raw_out, reasoning, total or (inp + raw_out + reasoning)
+
+        # OpenAI-compatible providers include reasoning_tokens inside completion_tokens.
+        if raw_out >= reasoning and (total == 0 or inp + raw_out >= total):
+            visible_out = raw_out - reasoning
+            return visible_out, reasoning, total or (inp + visible_out + reasoning)
+        return raw_out, reasoning, total or (inp + raw_out + reasoning)
+
     @classmethod
     def extract(
             cls,
@@ -179,23 +206,44 @@ class ProviderUsageMapper:
         meta_usage = cls._from_response_metadata(provider, resp_meta)
 
         if lc_usage is not None and meta_usage is not None:
+            inp = lc_usage.input_tokens or meta_usage.input_tokens
+            raw_out = lc_usage.output_tokens or meta_usage.output_tokens
+            cached = max(lc_usage.cached_input_tokens, meta_usage.cached_input_tokens)
+            reasoning = max(lc_usage.reasoning_tokens, meta_usage.reasoning_tokens)
+            total = lc_usage.total_tokens or meta_usage.total_tokens
+            visible_out, norm_reasoning, norm_total = cls._normalize_disjoint_output(
+                provider=provider,
+                inp=inp,
+                raw_out=raw_out,
+                reasoning=reasoning,
+                total=total,
+            )
             return ExtractedTokenUsage(
-                input_tokens=lc_usage.input_tokens or meta_usage.input_tokens,
-                output_tokens=lc_usage.output_tokens or meta_usage.output_tokens,
-                cached_input_tokens=max(
-                    lc_usage.cached_input_tokens, meta_usage.cached_input_tokens
-                ),
-                reasoning_tokens=max(
-                    lc_usage.reasoning_tokens, meta_usage.reasoning_tokens
-                ),
-                total_tokens=lc_usage.total_tokens or meta_usage.total_tokens,
+                input_tokens=inp,
+                output_tokens=visible_out,
+                cached_input_tokens=cached,
+                reasoning_tokens=norm_reasoning,
+                total_tokens=norm_total,
                 is_estimated=False,
             )
 
-        if lc_usage is not None:
-            return lc_usage
-        if meta_usage is not None:
-            return meta_usage
+        selected = lc_usage if lc_usage is not None else meta_usage
+        if selected is not None:
+            visible_out, norm_reasoning, norm_total = cls._normalize_disjoint_output(
+                provider=provider,
+                inp=selected.input_tokens,
+                raw_out=selected.output_tokens,
+                reasoning=selected.reasoning_tokens,
+                total=selected.total_tokens,
+            )
+            return ExtractedTokenUsage(
+                input_tokens=selected.input_tokens,
+                output_tokens=visible_out,
+                cached_input_tokens=selected.cached_input_tokens,
+                reasoning_tokens=norm_reasoning,
+                total_tokens=norm_total,
+                is_estimated=False,
+            )
 
         return cls.fallback_usage(
             prompt_text=prompt_text,
@@ -212,7 +260,7 @@ class ProviderUsageMapper:
         out = sum(u.output_tokens for u in usages)
         cached = sum(u.cached_input_tokens for u in usages)
         reasoning = sum(u.reasoning_tokens for u in usages)
-        total = sum(u.total_tokens for u in usages) or (inp + out)
+        total = sum(u.total_tokens for u in usages) or (inp + out + reasoning)
         is_est = any(u.is_estimated for u in usages)
         return ExtractedTokenUsage(
             input_tokens=inp,

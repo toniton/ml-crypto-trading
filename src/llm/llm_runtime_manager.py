@@ -12,6 +12,7 @@ from src.database.repositories.providers.postgres_llm_credential_repository impo
     PostgresLlmCredentialRepository,
 )
 from src.entities.llm_credential import LlmCredential
+from src.entities.llm_token_budget import GLOBAL_BUDGET_MODEL_ID
 from src.llm.dynamic_llm_adapter import DynamicLlmAdapter
 from src.llm.llm_pricing_service import LlmPricingService
 from src.llm.llm_token_budget_manager import LlmTokenBudgetManager
@@ -262,6 +263,11 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
                 except Exception:  # pylint: disable=broad-except
                     continue
             return None
+
+    def refresh_adapter_if_budget_affected(self, model_id: str) -> None:
+        """Rebuild the active adapter when a policy update or delete affects it."""
+        if model_id == GLOBAL_BUDGET_MODEL_ID or model_id == self.active_model_id:
+            self.rebuild_active_adapter()
 
     def switch_active_model(self, model_id: str) -> dict:
         with self._lock:
