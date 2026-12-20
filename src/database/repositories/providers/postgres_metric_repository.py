@@ -11,6 +11,7 @@ from src.database.repositories.mappers.metric_db_vs_entity_mapper import (
     MetricSampleDBVSEntityMapper,
     _to_aware_utc,
 )
+from src.database.tenant_context import TenantContext
 from src.metrics.models.metric import MetricDefinition
 from src.metrics.models.metric_sample import MetricSample
 from src.metrics.storage.metric_repository import MetricRepository
@@ -52,7 +53,9 @@ class PostgresMetricRepository(MetricRepository):
     def get_samples(self, metric_id: str, start: datetime, end: datetime) -> list[MetricSample]:
         start_utc = _to_aware_utc(start)
         end_utc = _to_aware_utc(end)
+        tenant_id = TenantContext.get_current_tenant_id()
         samples = self.database_session.query(MetricSampleDao).filter(
+            MetricSampleDao.user_id == tenant_id,
             MetricSampleDao.metric_id == metric_id,
             MetricSampleDao.timestamp >= start_utc,
             MetricSampleDao.timestamp <= end_utc,
@@ -61,9 +64,11 @@ class PostgresMetricRepository(MetricRepository):
 
     def delete_samples_before(self, metric_id: str, cutoff: datetime, batch_size: int) -> int:
         cutoff_utc = _to_aware_utc(cutoff)
+        tenant_id = TenantContext.get_current_tenant_id()
         total = 0
         while True:
             ids = self.database_session.query(MetricSampleDao.id).filter(
+                MetricSampleDao.user_id == tenant_id,
                 MetricSampleDao.metric_id == metric_id,
                 MetricSampleDao.timestamp < cutoff_utc,
             ).limit(batch_size).all()

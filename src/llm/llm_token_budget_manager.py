@@ -29,6 +29,7 @@ from src.entities.llm_token_budget import (
 from src.llm.llm_pricing_service import LlmPricingService
 from src.llm.llm_usage_recorder import LlmUsageRecorder
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
+from src.metrics.collectors.llm_metrics_collector import LlmMetricsCollector
 
 _BACKGROUND_CALLERS = frozenset({"oracle", "runtime_debug"})
 _DEFAULT_OUTPUT_ESTIMATE = 1024
@@ -98,17 +99,19 @@ class TokenBudgetExceededError(RuntimeError):
 class LlmTokenBudgetManager(ApplicationLoggingMixin):
     """Manages LLM token/monetary policies, atomic reservations, and live status."""
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             llm_config: LlmConfig,
             db_manager: DatabaseManager,
             pricing_service: LlmPricingService,
             usage_recorder: LlmUsageRecorder,
+            metrics_collector: Optional[LlmMetricsCollector] = None,
     ):
         self._llm_config = llm_config
         self._db_manager = db_manager
         self._pricing_service = pricing_service
         self._usage_recorder = usage_recorder
+        self._metrics_collector = metrics_collector
 
     @staticmethod
     def _utc_day_bounds(now: datetime) -> tuple[datetime, datetime]:
@@ -550,6 +553,29 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             return fallback
         return self._persist_reservation(usage_repo, req, action, warning_msg)
 
+    def _emit_reservation_event_safely(
+            self,
+            handle: Optional[ReservationHandle],
+            model_id: str,
+            caller_source: str,
+    ) -> None:
+        if self._metrics_collector is None or handle is None:
+            return
+        if handle.action == "fallback_local" and handle.fallback_model_id:
+            self._metrics_collector.record_fallback_local(
+                from_model_id=model_id,
+                to_model_id=handle.fallback_model_id,
+                caller_source=caller_source,
+            )
+        elif handle.action == "soft_warning":
+            self._metrics_collector.record_budget_exceeded(
+                model_id=model_id,
+                caller_source=caller_source,
+                limit_type="budget",
+                window="window",
+                enforcement_mode="soft",
+            )
+
     def reserve(
             self,
             model_id: str,
@@ -558,24 +584,41 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             attribution: LlmCallAttribution,
     ) -> Optional[ReservationHandle]:
         """Atomically verify budgets and reserve estimated max consumption in DB."""
+        handle: Optional[ReservationHandle] = None
+        breach_to_raise: Optional[TokenBudgetExceededError] = None
         try:
             with self._db_manager.get_unit_of_work() as uow:
-                return self._reserve_in_uow(
+                handle = self._reserve_in_uow(
                     uow, model_id, provider, estimated_input_tokens, attribution
                 )
-        except TokenBudgetExceededError:
-            raise
+        except TokenBudgetExceededError as exc:
+            breach_to_raise = exc
         except Exception as exc:  # pylint: disable=broad-except
             self.app_logger.warning(
                 "Token budget pre-flight bypassed due to storage error: %s", exc
             )
             return None
 
+        if breach_to_raise is not None:
+            if self._metrics_collector is not None:
+                self._metrics_collector.record_budget_exceeded(
+                    model_id=breach_to_raise.model_id,
+                    caller_source=attribution.caller_source,
+                    limit_type=breach_to_raise.limit_type,
+                    window=breach_to_raise.window,
+                    enforcement_mode="hard",
+                )
+            raise breach_to_raise
+
+        self._emit_reservation_event_safely(handle, model_id, attribution.caller_source)
+        return handle
+
     def finalize(
             self,
             handle: Optional[ReservationHandle],
             usage: ExtractedTokenUsage,
             status: str = "completed",
+            duration_ms: Optional[float] = None,
     ) -> None:
         """Finalize an active reservation with actual provider usage."""
         if handle is None:
@@ -585,7 +628,44 @@ class LlmTokenBudgetManager(ApplicationLoggingMixin):
             model_id=handle.model_id,
             usage=usage,
             status=status,  # type: ignore[arg-type]
+            duration_ms=duration_ms,
         )
+        self._record_utilization_safely(handle.model_id)
+
+    def _record_utilization_safely(self, model_id: str) -> None:
+        if self._metrics_collector is None:
+            return
+        try:
+            budget_status = self.get_budget_status(model_id)
+            if budget_status.policy_mode != "enforced":
+                return
+            daily_ratio = (
+                budget_status.daily_usage_pct / 100.0
+                if budget_status.daily_usage_pct is not None
+                else None
+            )
+            monthly_ratio = (
+                budget_status.monthly_usage_pct / 100.0
+                if budget_status.monthly_usage_pct is not None
+                else None
+            )
+            daily_remaining = (
+                max(0.0, float(budget_status.daily_cost_limit - budget_status.daily_cost_used))
+                if budget_status.daily_cost_limit is not None
+                else None
+            )
+            self._metrics_collector.record_budget_utilization(
+                model_id=model_id,
+                daily_pct=daily_ratio,
+                monthly_pct=monthly_ratio,
+                daily_cost_remaining=daily_remaining,
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            self.app_logger.debug(
+                "Could not emit budget utilization gauges for '%s': %s",
+                model_id,
+                exc,
+            )
 
     def _load_policy_rows_readonly(
             self,

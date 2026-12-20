@@ -92,3 +92,47 @@ class TestMetricRoutes:
         assert data["metric"] == "runtime.event_loop_lag"
         assert len(data["series"]) == 1
         assert data["series"][0]["value"] >= 41.0
+
+    def test_label_filter_query_params(self, db_manager):
+        service = MetricService(db_manager)
+        service.increment(
+            "llm.cost.estimated.total",
+            value=0.25,
+            labels={"caller_source": "oracle", "model_id": "gpt-4o"},
+        )
+        service.increment(
+            "llm.cost.estimated.total",
+            value=0.75,
+            labels={"caller_source": "chat", "model_id": "gpt-4o"},
+        )
+        service.flush()
+
+        app = FastAPI()
+        app.include_router(create_metric_router(service))
+        client = TestClient(app)
+
+        res = client.get(
+            "/metrics/llm.cost.estimated.total?interval=3600"
+            "&label=caller_source:oracle&label=model_id:gpt-4o"
+        )
+        assert res.status_code == 200
+        assert res.json()["series"][0]["value"] == 0.25
+
+        res_empty = client.get(
+            "/metrics/llm.cost.estimated.total?interval=3600&label=model_id:unknown"
+        )
+        assert res_empty.status_code == 200
+        assert res_empty.json()["series"] == []
+
+    def test_invalid_label_filter_returns_400(self, db_manager):
+        service = MetricService(db_manager)
+        service.increment("llm.cost.estimated.total", value=0.1)
+        service.flush()
+
+        app = FastAPI()
+        app.include_router(create_metric_router(service))
+        client = TestClient(app)
+
+        res = client.get("/metrics/llm.cost.estimated.total?label=malformed")
+        assert res.status_code == 400
+        assert "key:value" in res.json()["detail"]

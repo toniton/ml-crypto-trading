@@ -390,3 +390,111 @@ class TestLlmTokenBudgetManager:
         with pytest.raises(TokenBudgetExceededError):
             adapter.generate("this prompt definitely exceeds two tokens")
         assert failover_called["flag"] is False
+
+    def test_emits_cost_token_and_enforcement_metrics(self, tmp_path) -> None:
+        from src.metrics.collectors.llm_metrics_collector import LlmMetricsCollector
+        from src.metrics.models.constants import MetricName
+        from src.metrics.models.metric_query import MetricQuery
+        from src.metrics.services.metric_service import MetricService
+
+        db_mgr = make_db_manager(str(tmp_path / "budget_metrics.db"))
+        cfg = _build_llm_config(include_ollama=True)
+        metric_service = MetricService(db_mgr)
+        collector = LlmMetricsCollector(metric_service)
+        pricing = LlmPricingService(cfg)
+        recorder = LlmUsageRecorder(db_mgr, pricing, metrics_collector=collector)
+        mgr = LlmTokenBudgetManager(
+            cfg,
+            db_mgr,
+            pricing,
+            recorder,
+            metrics_collector=collector,
+        )
+        mgr.upsert_budget(
+            "deepseek-chat",
+            LlmTokenBudget(
+                model_id="deepseek-chat",
+                policy_mode="enforced",
+                daily_token_limit=200,
+                daily_cost_limit=Decimal("1.00"),
+                enforcement_mode="hard",
+            ),
+        )
+        attr = LlmCallAttribution(caller_source="oracle", workflow="market_analysis")
+
+        handle = mgr.reserve("deepseek-chat", "deepseek", 20, attr)
+        assert handle is not None
+        mgr.finalize(
+            handle,
+            ExtractedTokenUsage(input_tokens=20, output_tokens=30, total_tokens=50),
+            status="completed",
+            duration_ms=123.4,
+        )
+
+        # Exceed limit to trigger hard rejection metric
+        with pytest.raises(TokenBudgetExceededError):
+            mgr.reserve("deepseek-chat", "deepseek", 180, attr)
+
+        cost_series = metric_service.query(
+            MetricQuery(
+                metric_names=(MetricName.LLM_COST_ESTIMATED_TOTAL.value,),
+                interval_seconds=3600,
+                labels={"caller_source": "oracle", "model_id": "deepseek-chat"},
+            )
+        )
+        assert len(cost_series[0].points) == 1
+        assert cost_series[0].points[0].value > 0
+
+        exceeded_series = metric_service.query(
+            MetricQuery(
+                metric_names=(MetricName.LLM_BUDGET_EXCEEDED_TOTAL.value,),
+                interval_seconds=3600,
+                labels={"enforcement_mode": "hard"},
+            )
+        )
+        assert exceeded_series[0].points[0].value == 1.0
+
+        duration_series = metric_service.query(
+            MetricQuery(
+                metric_names=(MetricName.LLM_REQUEST_DURATION.value,),
+                interval_seconds=3600,
+            )
+        )
+        assert duration_series[0].points[0].value == 123.4
+
+        util_series = metric_service.query(
+            MetricQuery(
+                metric_names=(MetricName.LLM_BUDGET_DAILY_USAGE_PCT.value,),
+                interval_seconds=3600,
+                labels={"model_id": "deepseek-chat"},
+            )
+        )
+        assert util_series[0].points[0].value == pytest.approx(0.25)
+
+        # Fallback-local mode emits fallback metric
+        mgr.upsert_budget(
+            "deepseek-chat",
+            LlmTokenBudget(
+                model_id="deepseek-chat",
+                policy_mode="enforced",
+                daily_token_limit=200,
+                enforcement_mode="fallback_local",
+            ),
+        )
+        fallback_handle = mgr.reserve(
+            "deepseek-chat",
+            "deepseek",
+            180,
+            LlmCallAttribution(caller_source="chat", required_capabilities=["chat"]),
+        )
+        assert fallback_handle is not None
+        assert fallback_handle.action == "fallback_local"
+
+        fallback_series = metric_service.query(
+            MetricQuery(
+                metric_names=(MetricName.LLM_BUDGET_FALLBACK_LOCAL_TOTAL.value,),
+                interval_seconds=3600,
+                labels={"reason": "ollama-local"},
+            )
+        )
+        assert fallback_series[0].points[0].value == 1.0

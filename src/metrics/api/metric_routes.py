@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from src.metrics.models.metric_query import MetricQuery
 from src.metrics.models.metric_series import MetricSeries
@@ -34,6 +34,23 @@ def _parse_aggregation(value: Optional[str]) -> Optional[AggregationType]:
         raise HTTPException(status_code=422, detail=f"Unknown aggregation: {value}") from exc
 
 
+def _parse_labels(label_params: Optional[list[str]]) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    if not label_params:
+        return parsed
+    for item in label_params:
+        key, sep, value = item.partition(":")
+        clean_key = key.strip()
+        clean_value = value.strip()
+        if not sep or not clean_key or not clean_value:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid label filter '{item}'. Expected 'key:value'.",
+            )
+        parsed[clean_key] = clean_value
+    return parsed
+
+
 def create_metric_router(metric_service: MetricService) -> APIRouter:
     router = APIRouter()
 
@@ -48,6 +65,7 @@ def create_metric_router(metric_service: MetricService) -> APIRouter:
             end: Optional[datetime] = None,
             interval: int = 60,
             aggregation: Optional[str] = None,
+            label: Optional[list[str]] = Query(default=None),
     ):
         query = MetricQuery(
             metric_names=(metric_name,),
@@ -55,6 +73,7 @@ def create_metric_router(metric_service: MetricService) -> APIRouter:
             end_time=end,
             interval_seconds=interval,
             aggregation=_parse_aggregation(aggregation),
+            labels=_parse_labels(label),
         )
         series = metric_service.query(query)
         if not series:

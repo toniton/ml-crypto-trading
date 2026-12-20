@@ -5,6 +5,7 @@ from typing import cast
 
 from src.database.dao.metric_definition_dao import MetricDefinitionDao
 from src.database.dao.metric_sample_dao import MetricSampleDao
+from src.database.tenant_context import TenantContext
 from src.metrics.models.metric import MetricDefinition
 from src.metrics.models.metric_sample import MetricSample
 from src.metrics.models.metric_type import AggregationType, MetricType
@@ -63,6 +64,7 @@ class MetricSampleDBVSEntityMapper:
             timestamp=_to_aware_utc(entity.timestamp),
             value=entity.value,
             labels=dict(entity.labels),
+            user_id=entity.user_id or TenantContext.get_current_tenant_id(),
         )
 
     @staticmethod
@@ -72,4 +74,5 @@ class MetricSampleDBVSEntityMapper:
             timestamp=_to_aware_utc(dao.timestamp),
             value=float(dao.value),
             labels=dict(dao.labels or {}),
+            user_id=cast(str, dao.user_id) if dao.user_id else TenantContext.DEFAULT_TENANT_ID,
         )

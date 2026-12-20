@@ -1,5 +1,9 @@
 from datetime import datetime, timezone
 
+from src.database.repositories.providers.postgres_metric_repository import (
+    PostgresMetricRepository,
+)
+from src.database.tenant_context import TenantContext
 from src.metrics.models.metric_query import MetricQuery
 from src.metrics.models.metric_type import AggregationType, MetricType
 from src.metrics.services.metric_service import MetricService
@@ -93,4 +97,55 @@ class TestMetricService:
         service2 = MetricService(db_manager)
         def3 = service2.register("runtime.uptime", metric_type=MetricType.GAUGE)
         assert def1.id == def3.id
+
+    def test_samples_are_tenant_isolated_on_mixed_flush(self, db_manager):
+        service = MetricService(db_manager)
+
+        with TenantContext.scope("tenant-a"):
+            service.increment("llm.cost.estimated.total", value=1.5, timestamp=_ts(0))
+        with TenantContext.scope("tenant-b"):
+            service.increment("llm.cost.estimated.total", value=4.25, timestamp=_ts(0))
+
+        # Single flush persists each buffered sample under its own tenant
+        service.flush()
+
+        with TenantContext.scope("tenant-a"):
+            series_a = service.query(
+                MetricQuery(metric_names=("llm.cost.estimated.total",), interval_seconds=60)
+            )
+        with TenantContext.scope("tenant-b"):
+            series_b = service.query(
+                MetricQuery(metric_names=("llm.cost.estimated.total",), interval_seconds=60)
+            )
+
+        assert [p.value for p in series_a[0].points] == [1.5]
+        assert [p.value for p in series_b[0].points] == [4.25]
+
+    def test_delete_samples_before_respects_tenant_scope(self, db_manager):
+        service = MetricService(db_manager)
+
+        with TenantContext.scope("tenant-a"):
+            service.increment("http.requests", value=2.0, timestamp=_ts(0))
+        with TenantContext.scope("tenant-b"):
+            service.increment("http.requests", value=5.0, timestamp=_ts(0))
+        service.flush()
+
+        definition = service.register("http.requests", metric_type=MetricType.COUNTER)
+        with TenantContext.scope("tenant-a"):
+            with db_manager.get_unit_of_work() as uow:
+                repo = uow.get_repository(PostgresMetricRepository)
+                deleted = repo.delete_samples_before(definition.id, _ts(120), batch_size=10)
+
+        assert deleted == 1
+        with TenantContext.scope("tenant-a"):
+            remaining_a = service.query(
+                MetricQuery(metric_names=("http.requests",), interval_seconds=60)
+            )
+        with TenantContext.scope("tenant-b"):
+            remaining_b = service.query(
+                MetricQuery(metric_names=("http.requests",), interval_seconds=60)
+            )
+
+        assert remaining_a[0].points == ()
+        assert [p.value for p in remaining_b[0].points] == [5.0]
 

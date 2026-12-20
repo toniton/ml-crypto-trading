@@ -5,6 +5,7 @@ from typing import Optional
 
 from src.core.interfaces import DatabaseManager
 from src.database.repositories.providers.postgres_metric_repository import PostgresMetricRepository
+from src.database.tenant_context import TenantContext
 from src.metrics.models.metric import MetricDefinition
 from src.metrics.models.metric_query import MetricQuery
 from src.metrics.models.metric_sample import MetricSample
@@ -84,10 +85,17 @@ class MetricService:
 
     def flush(self) -> None:
         samples = self._buffer.drain()
-        if samples:
-            with self._database_manager.get_unit_of_work() as uow:
-                repository = uow.get_repository(PostgresMetricRepository)
-                repository.save_samples(samples)
+        if not samples:
+            return
+        by_tenant: dict[str, list[MetricSample]] = {}
+        for sample in samples:
+            tenant_id = sample.user_id or TenantContext.get_current_tenant_id()
+            by_tenant.setdefault(tenant_id, []).append(sample)
+        for tenant_id, tenant_samples in by_tenant.items():
+            with TenantContext.scope(tenant_id):
+                with self._database_manager.get_unit_of_work() as uow:
+                    repository = uow.get_repository(PostgresMetricRepository)
+                    repository.save_samples(tenant_samples)
 
     def registered_names(self) -> list[str]:
         with self._database_manager.get_unit_of_work() as uow:
@@ -146,6 +154,7 @@ class MetricService:
             timestamp=timestamp or datetime.now(timezone.utc),
             value=float(value),
             labels=dict(labels or {}),
+            user_id=TenantContext.get_current_tenant_id(),
         ))
 
     def _ensure_definition(self, name: str, metric_type: MetricType) -> MetricDefinition:

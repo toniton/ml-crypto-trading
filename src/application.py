@@ -64,6 +64,7 @@ from src.llm import LlmRuntimeManager, ToolFactory
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.logging.manager import LoggingManager
 from src.metrics.collectors.event_metric_collector import EventMetricCollector
+from src.metrics.collectors.llm_metrics_collector import LlmMetricsCollector
 from src.metrics.collectors.order_lifecycle_collector import OrderLifecycleCollector
 from src.metrics.collectors.runtime_metrics_collector import RuntimeMetricsCollector
 from src.metrics.collectors.trading_metrics_collector import TradingMetricsCollector
@@ -138,6 +139,7 @@ class Application(ApplicationLoggingMixin):
         self._retention_manager: Optional[RetentionManager] = None
         self._retention_scheduler: Optional[RetentionScheduler] = None
         self._event_metric_collector: Optional[EventMetricCollector] = None
+        self._llm_metrics_collector: Optional[LlmMetricsCollector] = None
         self._trading_metrics_collector: Optional[TradingMetricsCollector] = None
         self._order_lifecycle_collector: Optional[OrderLifecycleCollector] = None
         self._runtime_metrics_collector: Optional[RuntimeMetricsCollector] = None
@@ -259,6 +261,7 @@ class Application(ApplicationLoggingMixin):
         self._db_manager = db_manager
         self._metric_service = MetricService(db_manager)
         self._event_metric_collector = EventMetricCollector(self._metric_service)
+        self._llm_metrics_collector = LlmMetricsCollector(self._metric_service)
         self._trading_metrics_collector = TradingMetricsCollector(self._metric_service)
         self._strategies_config = StrategiesConfig()
         self._strategies_registry = StrategyRegistry(self._strategies_config.strategies)
@@ -405,6 +408,7 @@ class Application(ApplicationLoggingMixin):
             llm_config=self._llm_config,
             db_manager=self._db_manager,
             tool_map=tool_map,
+            metrics_collector=self._llm_metrics_collector,
         )
         if self._runtime_debug_service is not None:
             self._runtime_debug_service.set_llm(self._llm_manager.proxy_adapter)
@@ -462,6 +466,7 @@ class Application(ApplicationLoggingMixin):
                 port=self._application_config.api_port,
                 runtime_debug_service=self._runtime_debug_service,
                 exchange_credential_manager=self._exchange_credential_manager,
+                metric_service=self._metric_service,
             )
             self._api_server.start()
 

@@ -62,6 +62,22 @@ class MetricName(str, Enum):
     HTTP_REQUEST_DURATION = "http.request.duration"
     HTTP_ERRORS = "http.errors"
 
+    # LLM Cost, Token, Latency & Budget Metrics
+    LLM_COST_ESTIMATED_TOTAL = "llm.cost.estimated.total"
+    LLM_COST_PER_REQUEST = "llm.cost.per_request"
+    LLM_TOKENS_INPUT_TOTAL = "llm.tokens.input.total"
+    LLM_TOKENS_OUTPUT_TOTAL = "llm.tokens.output.total"
+    LLM_TOKENS_CACHED_TOTAL = "llm.tokens.cached.total"
+    LLM_TOKENS_REASONING_TOTAL = "llm.tokens.reasoning.total"
+    LLM_TOKENS_PER_REQUEST = "llm.tokens.per_request"
+    LLM_REQUESTS_TOTAL = "llm.requests.total"
+    LLM_REQUEST_DURATION = "llm.request.duration"
+    LLM_BUDGET_EXCEEDED_TOTAL = "llm.budget.exceeded.total"
+    LLM_BUDGET_FALLBACK_LOCAL_TOTAL = "llm.budget.fallback_local.total"
+    LLM_BUDGET_DAILY_USAGE_PCT = "llm.budget.daily_usage_pct"
+    LLM_BUDGET_MONTHLY_USAGE_PCT = "llm.budget.monthly_usage_pct"
+    LLM_BUDGET_DAILY_COST_REMAINING = "llm.budget.daily_cost_remaining"
+
 
 class MetricLabelKey(str, Enum):
     SYMBOL = "symbol"
@@ -79,6 +95,13 @@ class MetricLabelKey(str, Enum):
     SEVERITY = "severity"
     CATEGORY = "category"
     COMPONENT = "component"
+    MODEL_ID = "model_id"
+    CALLER_SOURCE = "caller_source"
+    STATUS = "status"
+    LIMIT_TYPE = "limit_type"
+    WINDOW = "window"
+    IS_ESTIMATED = "is_estimated"
+    ENFORCEMENT_MODE = "enforcement_mode"
 
 
 class MetricUnit(str, Enum):
@@ -100,6 +123,7 @@ class MetricUnit(str, Enum):
     MEGABYTES = "MB"
     PERCENT_SIGN = "%"
     TIMESTAMP = "timestamp"
+    RATIO = "ratio"
 
 
 class FallbackValue(str, Enum):
