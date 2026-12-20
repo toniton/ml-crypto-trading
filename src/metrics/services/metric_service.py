@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -34,12 +35,22 @@ class MetricService:
     ) -> MetricDefinition:
         existing = self._definitions.get(name)
         if existing is not None:
+            if retention_seconds > existing.retention_seconds:
+                with self._database_manager.get_unit_of_work() as uow:
+                    repository = uow.get_repository(PostgresMetricRepository)
+                    repository.update_definition_retention(name, retention_seconds)
+                updated = replace(existing, retention_seconds=retention_seconds)
+                self._definitions[name] = updated
+                return updated
             return existing
 
         with self._database_manager.get_unit_of_work() as uow:
             repository = uow.get_repository(PostgresMetricRepository)
             existing = repository.get_definition(name)
             if existing is not None:
+                if retention_seconds > existing.retention_seconds:
+                    repository.update_definition_retention(name, retention_seconds)
+                    existing = replace(existing, retention_seconds=retention_seconds)
                 self._definitions[name] = existing
                 return existing
 
@@ -95,6 +106,12 @@ class MetricService:
             definitions = repository.get_definitions()
         return sorted(definition.name for definition in definitions)
 
+    def get_definition(self, name: str) -> Optional[MetricDefinition]:
+        definition = self._resolve_definition(name)
+        if definition is None or not definition.enabled:
+            return None
+        return definition
+
     def query(self, query: MetricQuery) -> list[MetricSeries]:
         self.flush()
 
@@ -118,16 +135,34 @@ class MetricService:
                     or definition.aggregation
                     or default_aggregation(definition.metric_type)
             )
-            points = self._aggregate(samples, query.interval_seconds, aggregation)
-
-            series.append(MetricSeries(
-                name=name,
-                unit=definition.unit,
-                interval_seconds=query.interval_seconds,
-                start_time=start,
-                end_time=end,
-                points=points,
-            ))
+            if query.group_by:
+                grouped_samples: dict[tuple[tuple[str, str], ...], list[MetricSample]] = {}
+                for sample in samples:
+                    group_key = tuple(
+                        (key, sample.labels.get(key, "unknown")) for key in query.group_by
+                    )
+                    grouped_samples.setdefault(group_key, []).append(sample)
+                for group_key, group_items in sorted(grouped_samples.items()):
+                    points = self._aggregate(group_items, query.interval_seconds, aggregation)
+                    series.append(MetricSeries(
+                        name=name,
+                        unit=definition.unit,
+                        interval_seconds=query.interval_seconds,
+                        start_time=start,
+                        end_time=end,
+                        points=points,
+                        labels=dict(group_key),
+                    ))
+            else:
+                points = self._aggregate(samples, query.interval_seconds, aggregation)
+                series.append(MetricSeries(
+                    name=name,
+                    unit=definition.unit,
+                    interval_seconds=query.interval_seconds,
+                    start_time=start,
+                    end_time=end,
+                    points=points,
+                ))
         return series
 
     def _record(

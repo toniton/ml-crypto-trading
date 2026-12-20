@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import field
 from datetime import datetime
 
 from pydantic.dataclasses import dataclass
@@ -19,3 +20,4 @@ class MetricSeries:
     start_time: datetime
     end_time: datetime
     points: tuple[MetricPoint, ...]
+    labels: dict[str, str] = field(default_factory=dict)

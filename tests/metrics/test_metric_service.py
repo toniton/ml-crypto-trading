@@ -94,3 +94,118 @@ class TestMetricService:
         def3 = service2.register("runtime.uptime", metric_type=MetricType.GAUGE)
         assert def1.id == def3.id
 
+    def test_group_by_single_and_multi_key_with_unknown_fallback(self, db_manager):
+        service = MetricService(db_manager)
+        service.increment(
+            "llm.cost.estimated.total",
+            value=1.0,
+            labels={"model_id": "deepseek-chat", "caller_source": "oracle"},
+            timestamp=_ts(0),
+        )
+        service.increment(
+            "llm.cost.estimated.total",
+            value=2.0,
+            labels={"model_id": "deepseek-chat", "caller_source": "chat"},
+            timestamp=_ts(10),
+        )
+        service.increment(
+            "llm.cost.estimated.total",
+            value=0.5,
+            labels={"model_id": "groq-qwen"},
+            timestamp=_ts(20),
+        )
+
+        by_model = service.query(
+            MetricQuery(
+                metric_names=("llm.cost.estimated.total",),
+                interval_seconds=60,
+                group_by=("model_id",),
+            )
+        )
+        assert [(s.labels, s.points[0].value) for s in by_model] == [
+            ({"model_id": "deepseek-chat"}, 3.0),
+            ({"model_id": "groq-qwen"}, 0.5),
+        ]
+
+        by_both = service.query(
+            MetricQuery(
+                metric_names=("llm.cost.estimated.total",),
+                interval_seconds=60,
+                group_by=("model_id", "caller_source"),
+            )
+        )
+        assert [(s.labels, s.points[0].value) for s in by_both] == [
+            ({"model_id": "deepseek-chat", "caller_source": "chat"}, 2.0),
+            ({"model_id": "deepseek-chat", "caller_source": "oracle"}, 1.0),
+            ({"model_id": "groq-qwen", "caller_source": "unknown"}, 0.5),
+        ]
+
+    def test_group_by_combined_with_label_filter_and_avg(self, db_manager):
+        service = MetricService(db_manager)
+        service.observe(
+            "llm.request.duration",
+            value=100.0,
+            labels={"model_id": "m1", "caller_source": "oracle"},
+            timestamp=_ts(0),
+        )
+        service.observe(
+            "llm.request.duration",
+            value=200.0,
+            labels={"model_id": "m1", "caller_source": "oracle"},
+            timestamp=_ts(10),
+        )
+        service.observe(
+            "llm.request.duration",
+            value=50.0,
+            labels={"model_id": "m2", "caller_source": "chat"},
+            timestamp=_ts(20),
+        )
+
+        series = service.query(
+            MetricQuery(
+                metric_names=("llm.request.duration",),
+                interval_seconds=60,
+                aggregation=AggregationType.AVG,
+                labels={"caller_source": "oracle"},
+                group_by=("model_id",),
+            )
+        )
+        assert len(series) == 1
+        assert series[0].labels == {"model_id": "m1"}
+        assert [p.value for p in series[0].points] == [150.0]
+
+    def test_register_upgrades_retention_without_downgrading(self, db_manager):
+        thirty_days = 30 * 24 * 3600
+        ninety_days = 90 * 24 * 3600
+        service1 = MetricService(db_manager)
+        d1 = service1.register(
+            "llm.tokens.input.total",
+            metric_type=MetricType.COUNTER,
+            retention_seconds=thirty_days,
+        )
+        assert d1.retention_seconds == thirty_days
+
+        # Upgrade cached definition
+        d2 = service1.register(
+            "llm.tokens.input.total",
+            metric_type=MetricType.COUNTER,
+            retention_seconds=ninety_days,
+        )
+        assert d2.retention_seconds == ninety_days
+
+        # Verify persisted across a new MetricService instance and never downgrades
+        service2 = MetricService(db_manager)
+        d3 = service2.register(
+            "llm.tokens.input.total",
+            metric_type=MetricType.COUNTER,
+            retention_seconds=thirty_days,
+        )
+        assert d3.retention_seconds == ninety_days
+
+        # Also upgrade uncached DB definition
+        service3 = MetricService(db_manager)
+        service3.register("llm.cost.test", metric_type=MetricType.COUNTER, retention_seconds=100)
+        service4 = MetricService(db_manager)
+        d4 = service4.register("llm.cost.test", metric_type=MetricType.COUNTER, retention_seconds=500)
+        assert d4.retention_seconds == 500
+
