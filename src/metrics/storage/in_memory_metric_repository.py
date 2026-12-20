@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import List, Optional
 
@@ -42,6 +43,11 @@ class InMemoryMetricRepository(MetricRepository):
 
     def get_definitions(self) -> list[MetricDefinition]:
         return list(self._definitions.values())
+
+    def update_definition_retention(self, name: str, retention_seconds: int) -> None:
+        existing = self._definitions.get(name)
+        if existing is not None:
+            self._definitions[name] = replace(existing, retention_seconds=retention_seconds)
 
     def save_samples(self, samples: list[MetricSample]) -> None:
         for sample in samples:

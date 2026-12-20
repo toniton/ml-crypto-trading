@@ -17,3 +17,4 @@ class MetricQuery:
     interval_seconds: int = 60
     aggregation: Optional[AggregationType] = None
     labels: dict[str, str] = field(default_factory=dict)
+    group_by: tuple[str, ...] = ()

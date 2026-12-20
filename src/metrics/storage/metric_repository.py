@@ -22,6 +22,10 @@ class MetricRepository(BaseRepository[MetricDefinition]):
         raise NotImplementedError()
 
     @abstractmethod
+    def update_definition_retention(self, name: str, retention_seconds: int) -> None:
+        raise NotImplementedError()
+
+    @abstractmethod
     def save_samples(self, samples: list[MetricSample]) -> None:
         raise NotImplementedError()
 

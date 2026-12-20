@@ -45,6 +45,11 @@ class PostgresMetricRepository(MetricRepository):
         definitions = self.database_session.query(MetricDefinitionDao).all()
         return [MetricDefinitionDBVSEntityMapper.map_to_entity(cast(MetricDefinitionDao, definition)) for definition in definitions]
 
+    def update_definition_retention(self, name: str, retention_seconds: int) -> None:
+        self.database_session.query(MetricDefinitionDao).filter(
+            MetricDefinitionDao.name == name
+        ).update({"retention_seconds": retention_seconds})
+
     def save_samples(self, samples: list[MetricSample]) -> None:
         for sample in samples:
             self.database_session.add(MetricSampleDBVSEntityMapper.map_to_db(sample))
