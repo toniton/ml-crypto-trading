@@ -1,5 +1,8 @@
 from contextlib import contextmanager
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
+
+from api.interfaces.instrument_metadata import InstrumentMetadata
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -344,3 +347,57 @@ class TestExchangeCredentialManager:
                     secret_key=_generate_ed25519_pem(),
                     extra_config={"maker_fee_pct": invalid_fee},
                 )
+
+    def test_validate_instrument_verified_not_found_and_unavailable(self) -> None:
+        rest_manager = MagicMock(spec=RestManager)
+        rest_manager.get_instrument_metadata.side_effect = [
+            InstrumentMetadata(
+                exchange="REVOLUT_X",
+                symbol="BTC_USD",
+                quantity_precision=4,
+                price_precision=2,
+                min_quantity=Decimal("0.0001"),
+                quantity_step=Decimal("0.0001"),
+                min_price=Decimal("0.01"),
+                min_notional=Decimal("1.00"),
+            ),
+            None,
+            RuntimeError("exchange timeout"),
+        ]
+        manager = ExchangeCredentialManager(
+            db_manager=NoopDatabaseManager(),
+            environment_config=self._build_env_config(),
+            rest_manager=rest_manager,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+
+        verified = manager.validate_instrument("revolut_x", "btc-usd")
+        assert verified["status"] == "verified"
+        assert verified["source"] == "exchange_api"
+        assert verified["symbol"] == "BTC_USD"
+        assert verified["instrument"]["min_quantity"] == "0.0001"
+        assert verified["instrument"]["min_notional"] == "1.00"
+        rest_manager.get_instrument_metadata.assert_called_with("REVOLUT_X", "BTC_USD")
+
+        not_found = manager.validate_instrument("REVOLUT_X", "FAKE_USD")
+        assert not_found["status"] == "not_found"
+        assert not_found["instrument"] is None
+
+        unavailable_err = manager.validate_instrument("REVOLUT_X", "ETH_USD")
+        assert unavailable_err["status"] == "unavailable"
+        assert unavailable_err["instrument"] is None
+
+        offline_manager = ExchangeCredentialManager(
+            db_manager=NoopDatabaseManager(),
+            environment_config=self._build_env_config(),
+            rest_manager=None,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+        offline_res = offline_manager.validate_instrument("REVOLUT_X", "BTC_USD")
+        assert offline_res["status"] == "unavailable"
+
+        with pytest.raises(ValueError):
+            offline_manager.validate_instrument("UNKNOWN_EXCHANGE", "BTC_USD")
+
+        with pytest.raises(ValueError):
+            offline_manager.validate_instrument("REVOLUT_X", "   ")

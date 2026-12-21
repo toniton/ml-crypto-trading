@@ -99,3 +99,21 @@ class TestRestManager(unittest.TestCase):
             metadata=None,
         )
         self.mock_service.execute.assert_called_once()
+
+    def test_health_reporter_called_on_success_and_failure(self):
+        mock_reporter = MagicMock()
+        manager = RestManager(health_reporter=mock_reporter)
+        manager.register_service(self.mock_service)
+
+        manager.get_market_data("TEST_EXCHANGE", "BTC/USDT")
+        mock_reporter.report_rest_success.assert_called_once_with(
+            "TEST_EXCHANGE", "get_market_data"
+        )
+
+        err = RuntimeError("boom")
+        self.mock_service.execute.side_effect = err
+        with self.assertRaises(RuntimeError):
+            manager.get_market_data("TEST_EXCHANGE", "BTC/USDT")
+        mock_reporter.report_rest_failure.assert_called_once_with(
+            "TEST_EXCHANGE", "get_market_data", err, circuit_opened=False
+        )

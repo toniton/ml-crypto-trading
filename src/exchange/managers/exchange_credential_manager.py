@@ -553,6 +553,69 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 "message": sanitized or f"Authentication test failed for {spec.display_name}.",
             }
 
+    def validate_instrument(self, provider: str, symbol: str) -> dict[str, Any]:
+        """Validate whether a symbol exists on the given exchange and return sizing constraints."""
+        spec = self._get_spec(provider)
+        normalized = symbol.strip().upper().replace("/", "_").replace("-", "_")
+        if not normalized:
+            raise ValueError("Instrument symbol must not be empty.")
+
+        if self._rest_manager is None:
+            return {
+                "provider": spec.provider,
+                "symbol": normalized,
+                "status": "unavailable",
+                "source": "unavailable",
+                "message": f"Live validation is unavailable for {spec.display_name} in this runtime.",
+                "instrument": None,
+            }
+
+        try:
+            live = self._rest_manager.get_instrument_metadata(spec.provider, normalized)
+        except (KeyError, RuntimeError, ValueError, OSError) as exc:
+            self.app_logger.warning(
+                "Unable to validate instrument %s on %s: %s",
+                normalized,
+                spec.provider,
+                type(exc).__name__,
+            )
+            return {
+                "provider": spec.provider,
+                "symbol": normalized,
+                "status": "unavailable",
+                "source": "unavailable",
+                "message": f"Could not reach {spec.display_name} to validate {normalized}.",
+                "instrument": None,
+            }
+
+        if live is None:
+            return {
+                "provider": spec.provider,
+                "symbol": normalized,
+                "status": "not_found",
+                "source": "exchange_api",
+                "message": f"{normalized} was not found on {spec.display_name}.",
+                "instrument": None,
+            }
+
+        return {
+            "provider": spec.provider,
+            "symbol": live.symbol,
+            "status": "verified",
+            "source": "exchange_api",
+            "message": f"{live.symbol} verified on {spec.display_name}.",
+            "instrument": {
+                "exchange": live.exchange,
+                "symbol": live.symbol,
+                "min_quantity": str(live.min_quantity),
+                "quantity_precision": live.quantity_precision,
+                "quantity_step": str(live.quantity_step),
+                "price_precision": live.price_precision,
+                "min_price": str(live.min_price) if live.min_price is not None else None,
+                "min_notional": str(live.min_notional) if live.min_notional is not None else None,
+            },
+        }
+
     @staticmethod
     def _test_crypto_dot_com_connection(
             resolved: ResolvedExchangeCredentials,

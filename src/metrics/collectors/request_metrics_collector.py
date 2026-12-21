@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -9,8 +11,18 @@ from src.metrics.services.metric_service import MetricService
 
 
 class RequestMetricsCollector:
-    def __init__(self, metric_service: MetricService):
+    def __init__(
+            self,
+            metric_service: MetricService,
+            flush_interval_seconds: float = 5.0,
+            flush_batch_size: int = 50,
+    ) -> None:
         self._metric_service = metric_service
+        self._flush_interval_seconds = flush_interval_seconds
+        self._flush_batch_size = flush_batch_size
+        self._lock = threading.Lock()
+        self._pending_count = 0
+        self._last_flush = time.monotonic()
 
     @staticmethod
     def _status_class(status_code: int) -> str:
@@ -30,9 +42,25 @@ class RequestMetricsCollector:
         }
         self._metric_service.increment(MetricName.HTTP_REQUESTS.value, labels=labels)
         self._metric_service.observe(MetricName.HTTP_REQUEST_DURATION.value, duration_ms, labels=labels)
+        recorded_samples = 2
         if status_code >= 400:
             self._metric_service.increment(MetricName.HTTP_ERRORS.value, labels=labels)
-        self._metric_service.flush()
+            recorded_samples += 1
+
+        should_flush = False
+        now = time.monotonic()
+        with self._lock:
+            self._pending_count += recorded_samples
+            if (
+                self._pending_count >= self._flush_batch_size
+                or (now - self._last_flush) >= self._flush_interval_seconds
+            ):
+                self._pending_count = 0
+                self._last_flush = now
+                should_flush = True
+
+        if should_flush:
+            self._metric_service.flush()
 
 
 class RequestMetricsMiddleware(BaseHTTPMiddleware):
@@ -45,7 +73,8 @@ class RequestMetricsMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         duration_ms = (time.perf_counter() - start) * 1000
         try:
-            self._collector.record_request(
+            await asyncio.to_thread(
+                self._collector.record_request,
                 request.method,
                 request.url.path,
                 response.status_code,

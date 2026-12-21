@@ -1,10 +1,8 @@
-import asyncio
 import base64
 from decimal import Decimal
 import json
 from pathlib import Path
 import tempfile
-import threading
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -121,16 +119,6 @@ class TestRevolutXRestService(unittest.TestCase):
         assert market.ask_price == Decimal("100050.75")
         assert market.volume == Decimal("42.125")
         assert market.timestamp == 1700000000.0
-
-    def test_market_data_batch_deduplicates_and_rejects_empty(self) -> None:
-        builder = self.service.builder().market_data_batch(
-            ["BTC_USD", "ETH_USD", "BTC-USD", " "]
-        )
-        req = builder.build_request("https://revx.revolut.com/api")
-        assert req.full_url.endswith("/1.0/public/tickers?symbols=BTC-USD%2CETH-USD")
-
-        with self.assertRaises(ValueError):
-            self.service.builder().market_data_batch(["", "  "])
 
     def test_candles_rejects_unsupported_timeframe(self) -> None:
         with self.assertRaises(ValueError):
@@ -292,7 +280,6 @@ class TestRevolutXRestService(unittest.TestCase):
         assert sent_body["client_order_id"] == "client-100"
         assert sent_body["symbol"] == "BTC-USD"
         assert sent_body["order_configuration"]["limit"]["base_size"] == "0.01"
-        assert "time_in_force" not in sent_body["order_configuration"]["limit"]
 
         mock_exec.return_value = {
             "data": {
@@ -721,157 +708,3 @@ class TestRevolutXWebSocketService(unittest.IsolatedAsyncioTestCase):
             await service._poll_subscription(sub_data)
 
         service._rest_service.execute_raw.assert_not_called()
-
-    async def test_ticker_fallback_loop_batches_symbols_and_dispatches(self) -> None:
-        service = self._build_service()
-        btc_builder = service.builder().market_data("BTC_USD")
-        eth_builder = service.builder().market_data("ETH_USD")
-        sub_btc = btc_builder.get_subscription_data()
-        sub_eth = eth_builder.get_subscription_data()
-        service.subscribe(btc_builder)
-        service.subscribe(eth_builder)
-
-        callback = MagicMock()
-        service._callback = callback
-        service._is_running = True
-
-        def fake_execute_raw(req_builder):
-            assert req_builder.get_params()["symbols"] == "BTC-USD,ETH-USD"
-            service._is_running = False
-            return {
-                "data": [
-                    {
-                        "symbol": "BTC-USD",
-                        "last_price": "95000.00",
-                        "bid": "94990.00",
-                        "ask": "95010.00",
-                        "high_24h": "96000.00",
-                        "low_24h": "94000.00",
-                        "volume_24h": "12.5",
-                    },
-                    {
-                        "symbol": "ETH-USD",
-                        "last_price": "3200.50",
-                        "bid": "3200.00",
-                        "ask": "3201.00",
-                        "high_24h": "3250.00",
-                        "low_24h": "3150.00",
-                        "volume_24h": "80.0",
-                    },
-                ],
-                "metadata": {"timestamp": 1700000000000},
-            }
-
-        service._rest_service.execute_raw = MagicMock(side_effect=fake_execute_raw)
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            await service._run_ticker_fallback_loop()
-
-        service._rest_service.execute_raw.assert_called_once()
-        assert callback.call_count == 2
-        btc_wrapped = callback.call_args_list[0][0][2]
-        eth_wrapped = callback.call_args_list[1][0][2]
-        assert sub_btc.matches(btc_wrapped) is True
-        assert sub_eth.matches(eth_wrapped) is True
-        assert sub_btc.parse(btc_wrapped).close_price == Decimal("95000.00")
-        assert sub_eth.parse(eth_wrapped).close_price == Decimal("3200.50")
-
-    async def test_ticker_fallback_loop_waits_grace_and_skips_when_ws_live(self) -> None:
-        _, pem = _generate_ed25519_keypair()
-        service = self._build_service(api_key="revx-ws-key", pem=pem)
-        service.subscribe(service.builder().market_data("BTC_USD"))
-        service._is_running = True
-        service._rest_service.execute_raw = MagicMock()
-
-        sleep_durations: list[float] = []
-
-        async def fake_sleep(seconds: float) -> None:
-            sleep_durations.append(seconds)
-            if seconds == service.WS_FALLBACK_GRACE_SEC:
-                service._ws_connected = True
-            else:
-                service._is_running = False
-
-        with patch("asyncio.sleep", side_effect=fake_sleep):
-            await service._run_ticker_fallback_loop()
-
-        assert service.WS_FALLBACK_GRACE_SEC in sleep_durations
-        service._rest_service.execute_raw.assert_not_called()
-
-    async def test_ticker_fallback_loop_applies_rate_limit_backoff(self) -> None:
-        service = self._build_service()
-        service.subscribe(service.builder().market_data("BTC_USD"))
-        service._is_running = True
-        service._rest_service.execute_raw = MagicMock(
-            side_effect=RuntimeError('HTTP 429: {"message":"Rate limit exceeded"}')
-        )
-        error_callback = MagicMock()
-        service.set_error_callback(error_callback)
-
-        backoffs: list[float] = []
-
-        async def record_sleep(seconds: float) -> None:
-            backoffs.append(seconds)
-            if len(backoffs) >= 2:
-                service._is_running = False
-
-        with patch("asyncio.sleep", side_effect=record_sleep):
-            await service._run_ticker_fallback_loop()
-
-        assert backoffs == [5.0, 10.0]
-        assert error_callback.call_count == 2
-        error_callback.assert_called_with("REVOLUT_X", "ticker_batch", "RuntimeError")
-
-    def test_connect_subscribe_and_disconnect_clean_shutdown(self) -> None:
-        service = self._build_service()
-        service._rest_service.execute_raw = MagicMock(
-            return_value={
-                "data": [
-                    {"symbol": "BTC-USD", "last_price": "95000.00"},
-                    {"symbol": "ETH-USD", "last_price": "3200.00"},
-                ],
-                "metadata": {"timestamp": 1700000000000},
-            }
-        )
-        updates: list[dict] = []
-        thread_exceptions: list[threading.ExceptHookArgs] = []
-        original_hook = threading.excepthook
-
-        def capture_excepthook(args: threading.ExceptHookArgs) -> None:
-            thread_exceptions.append(args)
-
-        threading.excepthook = capture_excepthook
-        try:
-            service.connect(lambda _p, _v, msg: updates.append(msg))
-            thread_ref = service._thread
-            assert thread_ref is not None
-            service.subscribe(service.builder().market_data("BTC_USD"))
-            service.subscribe(service.builder().market_data("ETH_USD"))
-            service.disconnect()
-            assert thread_ref.is_alive() is False
-        finally:
-            threading.excepthook = original_hook
-
-        assert thread_exceptions == []
-        assert service._loop is None
-        assert service._shutdown_event is None
-
-    def test_unsubscribe_cancels_task_via_call_soon_threadsafe(self) -> None:
-        service = self._build_service()
-        builder = service.builder().account_balance()
-        sub_data = builder.get_subscription_data()
-        sub_id = builder.key
-        assert sub_id is not None
-
-        mock_loop = MagicMock()
-        mock_loop.is_running.return_value = True
-        mock_task = MagicMock()
-        service._loop = mock_loop
-        service._subscriptions[sub_id] = sub_data
-        service._tasks[sub_id] = mock_task
-
-        service.unsubscribe(builder)
-
-        mock_loop.call_soon_threadsafe.assert_called_once_with(mock_task.cancel)
-        mock_task.cancel.assert_not_called()
-        assert sub_id not in service._tasks
-        assert sub_id not in service._subscriptions

@@ -5,6 +5,8 @@ import time
 from collections import defaultdict
 from decimal import Decimal
 
+from circuitbreaker import CircuitBreakerError
+
 from api.interfaces.account_balance import AccountBalance
 from api.interfaces.asset import Asset
 from src.core.interfaces.event_bus import EventBus
@@ -19,6 +21,8 @@ from src.trading.session.session_manager import SessionManager
 
 class AccountManager(ApplicationLoggingMixin):
     BALANCE_TTL_SECONDS = 60.0
+    INIT_FAILURE_LOG_INTERVAL_SECONDS = 60.0
+    INIT_FAILURE_RETRY_COOLDOWN_SECONDS = 15.0
 
     def __init__(
             self,
@@ -36,6 +40,8 @@ class AccountManager(ApplicationLoggingMixin):
         self.account_states: dict[str, AccountState] = {}
         self.balances: dict[str, dict[str, AccountBalance]] = {}
         self.last_balance_updates: dict[str, dict[str, float]] = defaultdict(dict)
+        self._init_failure_log_times: dict[str, float] = {}
+        self._init_retry_after: dict[str, float] = {}
         self._lock = threading.Lock()
         if self._event_bus:
             self._event_bus.subscribe(
@@ -131,6 +137,10 @@ class AccountManager(ApplicationLoggingMixin):
     def init_asset_balance(self, asset: Asset) -> bool:
         if self._session_manager.get_trading_context(asset.key) is not None:
             return True
+        now = time.monotonic()
+        with self._lock:
+            if now < self._init_retry_after.get(asset.key, 0.0):
+                return False
         try:
             opening_balance = self.get_quote_balance(asset, asset.exchange.value)
             base_balance = self.get_base_balance(asset, asset.exchange.value)
@@ -146,14 +156,45 @@ class AccountManager(ApplicationLoggingMixin):
                     initial_entry_price=market_data.close_price,
                 )
             else:
-                self._session_manager.init_asset_balance(asset, opening_balance.available_balance)
+                self._session_manager.init_asset_balance(
+                    asset, opening_balance.available_balance
+                )
+            with self._lock:
+                self._init_retry_after.pop(asset.key, None)
+                self._init_failure_log_times.pop(asset.key, None)
             return True
-        except Exception:
-            self.app_logger.error(
-                f"Unable to initialize account balance for {asset} from {asset.exchange}",
-                exc_info=True,
-            )
+        except CircuitBreakerError as exc:
+            self._record_init_failure(asset, exc, include_traceback=False)
             return False
+        except Exception as exc:  # pylint: disable=broad-except
+            self._record_init_failure(asset, exc, include_traceback=True)
+            return False
+
+    def _record_init_failure(
+            self,
+            asset: Asset,
+            exc: Exception,
+            include_traceback: bool,
+    ) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._init_retry_after[asset.key] = (
+                now + self.INIT_FAILURE_RETRY_COOLDOWN_SECONDS
+            )
+            last_logged = self._init_failure_log_times.get(
+                asset.key, -self.INIT_FAILURE_LOG_INTERVAL_SECONDS
+            )
+            should_log = (now - last_logged) >= self.INIT_FAILURE_LOG_INTERVAL_SECONDS
+            if should_log:
+                self._init_failure_log_times[asset.key] = now
+        if should_log:
+            self.app_logger.error(
+                "Unable to initialize account balance for %s from %s: %s",
+                asset.ticker_symbol,
+                asset.exchange.value,
+                exc,
+                exc_info=include_traceback,
+            )
 
     def init_account_balances(self) -> None:
         for asset in self.assets:
@@ -222,6 +263,8 @@ class AccountManager(ApplicationLoggingMixin):
                 self._session_manager.close_asset_balance(asset.key, closing_balance.available_balance)
             except Exception:
                 self.app_logger.error(
-                    f"Unable to close account balance for {asset} from {exchange}",
+                    "Unable to close account balance for %s from %s",
+                    asset.ticker_symbol,
+                    exchange.value,
                     exc_info=True,
                 )

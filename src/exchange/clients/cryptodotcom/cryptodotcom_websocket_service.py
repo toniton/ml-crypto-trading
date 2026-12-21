@@ -24,6 +24,10 @@ from src.logging.application_logging_mixin import ApplicationLoggingMixin
 
 class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
     _SUPPORTED_PROVIDERS: ClassVar[set[str]] = {ExchangeProvidersEnum.CRYPTO_DOT_COM.name.lower()}
+    BASE_RECONNECT_DELAY_SECONDS: ClassVar[float] = 2.0
+    MAX_RECONNECT_DELAY_SECONDS: ClassVar[float] = 60.0
+    AUTH_FAILURE_BASE_DELAY_SECONDS: ClassVar[float] = 15.0
+    AUTH_FAILURE_MAX_DELAY_SECONDS: ClassVar[float] = 300.0
 
     def __init__(
             self,
@@ -54,13 +58,20 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
         self._callback: Optional[Callable] = None
         self._connection_events: dict[str, threading.Event] = {}
         self._auth_events: dict[str, threading.Event] = {}
+        self._reconnect_attempts: dict[str, int] = {}
+        self._auth_failure_attempts: dict[str, int] = {}
 
     def reload_credentials(self, credentials: ResolvedExchangeCredentials) -> None:
         """Refresh Crypto.com WebSocket auth credentials at runtime."""
+        private_conn_id = (
+            f"{self.get_provider_name()}-{SubscriptionVisibility.PRIVATE.value}"
+        )
         with self._lock:
             self._api_key = credentials.api_key
             self._secret_key = credentials.secret_key
             self._credentials_managed = True
+            self._reconnect_attempts[private_conn_id] = 0
+            self._auth_failure_attempts[private_conn_id] = 0
             private_conn = self._connections.get(self.get_provider_name(), {}).get(
                 SubscriptionVisibility.PRIVATE
             )
@@ -186,7 +197,25 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
             if self._stop_event.is_set():
                 break
 
-            time.sleep(2)
+            delay = self._next_reconnect_delay(conn_id, visibility)
+            self._stop_event.wait(delay)
+
+    def _next_reconnect_delay(
+            self, conn_id: str, visibility: SubscriptionVisibility
+    ) -> float:
+        with self._lock:
+            auth_failures = self._auth_failure_attempts.get(conn_id, 0)
+            if visibility == SubscriptionVisibility.PRIVATE and auth_failures > 0:
+                return min(
+                    self.AUTH_FAILURE_BASE_DELAY_SECONDS * (2 ** (auth_failures - 1)),
+                    self.AUTH_FAILURE_MAX_DELAY_SECONDS,
+                )
+            attempts = self._reconnect_attempts.get(conn_id, 0) + 1
+            self._reconnect_attempts[conn_id] = attempts
+            return min(
+                self.BASE_RECONNECT_DELAY_SECONDS * (2 ** (attempts - 1)),
+                self.MAX_RECONNECT_DELAY_SECONDS,
+            )
 
     def _handle_error(self, exchange: str, conn_id: str, error: Exception | str):
         self.app_logger.error(f"WebSocket error for {conn_id}: {error}")
@@ -203,6 +232,17 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
             except Exception as e:
                 self.app_logger.warning(f"Error callback failed for {self._provider}: {e}")
 
+    def _notify_auth_result(
+            self, exchange: str, authenticated: bool, code: int, message: str
+    ) -> None:
+        if self._on_auth_result:
+            try:
+                self._on_auth_result(exchange, authenticated, code, message)
+            except Exception as e:  # pylint: disable=broad-except
+                self.app_logger.warning(
+                    f"Auth result callback failed for {self._provider}: {e}"
+                )
+
     def _handle_open(self, exchange: str, visibility: SubscriptionVisibility):
         conn_id = f"{exchange}-{visibility.value}"
         self.app_logger.info(f"WebSocket connected for {conn_id}")
@@ -215,6 +255,8 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
                 handler.send(json.dumps(auth_request))
                 self.app_logger.info(f"Sent auth request for {conn_id}")
         else:
+            with self._lock:
+                self._reconnect_attempts[conn_id] = 0
             self._resubscribe_active(exchange, visibility)
 
         self._notify_reconnect()
@@ -290,10 +332,23 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
             code = auth_handler.handle_auth_response(data)
             conn_id = f"{exchange}-{visibility.value}"
             if code == 0:
+                with self._lock:
+                    self._auth_failure_attempts[conn_id] = 0
+                    self._reconnect_attempts[conn_id] = 0
                 self._authenticated_connections.add(conn_id)
                 if conn_id in self._auth_events:
                     self._auth_events[conn_id].set()
                 self._resubscribe_active(exchange, visibility)
+                self._notify_auth_result(exchange, True, 0, "")
+            else:
+                with self._lock:
+                    self._auth_failure_attempts[conn_id] = (
+                        self._auth_failure_attempts.get(conn_id, 0) + 1
+                    )
+                self._notify_error(exchange, conn_id, f"AuthError_{code}")
+                self._notify_auth_result(
+                    exchange, False, code, str(data.get("message") or "")
+                )
             return
 
         # Heartbeat handling
@@ -311,7 +366,12 @@ class CryptoDotComWebSocketService(ExchangeWebSocketService, ApplicationLoggingM
 
         # Error response logging
         if data.get("code") not in (0, None):
-            self.app_logger.warning(f"Exchange response error on {exchange} ({visibility.value}): {data}")
+            self.app_logger.warning(
+                "Exchange response error on %s (%s): %s",
+                exchange,
+                visibility.value,
+                CryptoDotComAuthHandler.sanitize_payload(data),
+            )
 
         # Pass everything else to the central manager
         if self._callback:
