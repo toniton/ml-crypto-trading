@@ -25,6 +25,7 @@ from src.core.interfaces.conversation_store import RESERVED_AGENT_SESSION_ID
 from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.event_bus import EventBus
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.core.llm_call_context import LlmCallContext
 from src.core.severity import Severity
 from src.database.repositories.providers.postgres_runtime_incident_repository import (
     PostgresRuntimeIncidentRepository,
@@ -84,7 +85,15 @@ class RuntimeDebugService(ApplicationLoggingMixin):
         self.app_logger.info(f"Starting investigation for incident: {incident_id}")
         self.set_incident_status(incident_id, IncidentStatus.INVESTIGATING)
 
-        result = self._graph.invoke({"incident_id": incident_id})
+        with LlmCallContext.scope(
+            caller_source="runtime_debug",
+            agent_name="runtime_debug",
+            workflow="incident_diagnosis",
+            operation="structured",
+            required_capabilities=("tools", "reasoning"),
+            critical=True,
+        ):
+            result = self._graph.invoke({"incident_id": incident_id})
         diagnosis: Optional[DebugDiagnosis] = result.get("diagnosis")
         suggestion: Optional[DebugSuggestion] = result.get("suggestion")
         presentation: Optional[RuntimeDebugPresentation] = result.get("presentation")
@@ -506,10 +515,10 @@ class RuntimeDebugService(ApplicationLoggingMixin):
                 offset=offset,
             )
 
-    def list_active_incidents(self) -> List[RuntimeIncident]:
+    def list_active_incidents(self, limit: int = 100, offset: int = 0) -> List[RuntimeIncident]:
         with self._database_manager.get_unit_of_work() as uow:
             repo = uow.get_repository(PostgresRuntimeIncidentRepository)
-            return repo.list_active_incidents()
+            return repo.list_active_incidents(limit=limit, offset=offset)
 
     def set_incident_status(self, incident_id: str, status: IncidentStatus, notes: Optional[str] = None) -> None:
         with self._database_manager.get_unit_of_work() as uow:

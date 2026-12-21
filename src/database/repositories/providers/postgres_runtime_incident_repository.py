@@ -17,6 +17,9 @@ from src.database.repositories.runtime_incident_repository import RuntimeInciden
 
 
 class PostgresRuntimeIncidentRepository(RuntimeIncidentRepository):
+    DEFAULT_ACTIVE_INCIDENTS_LIMIT = 100
+    MAX_INCIDENT_ERROR_EVENT_IDS = 50
+
     def save(self, entity: RuntimeIncident) -> RuntimeIncident:
         dao = self._to_incident_dao(entity)
         self.database_session.add(dao)
@@ -29,7 +32,17 @@ class PostgresRuntimeIncidentRepository(RuntimeIncidentRepository):
             .filter(RuntimeIncidentDao.id == entity_id)
             .first()
         )
-        return self._to_incident_model(dao) if dao else None
+        if not dao:
+            return None
+        event_id_rows = (
+            self.database_session.query(RuntimeErrorEventDao.id)
+            .filter(RuntimeErrorEventDao.incident_id == str(dao.id))
+            .order_by(RuntimeErrorEventDao.timestamp.desc())
+            .limit(self.MAX_INCIDENT_ERROR_EVENT_IDS)
+            .all()
+        )
+        event_ids = [UUID(row[0]) for row in event_id_rows]
+        return self._to_incident_model(dao, event_ids=event_ids)
 
     def get_all(self) -> List[RuntimeIncident]:
         return self.list_incidents()
@@ -105,7 +118,11 @@ class PostgresRuntimeIncidentRepository(RuntimeIncidentRepository):
         )
         return [self._to_incident_model(r) for r in rows]
 
-    def list_active_incidents(self) -> List[RuntimeIncident]:
+    def list_active_incidents(
+            self,
+            limit: int = DEFAULT_ACTIVE_INCIDENTS_LIMIT,
+            offset: int = 0,
+    ) -> List[RuntimeIncident]:
         active_statuses = [
             IncidentStatus.DETECTED.value,
             IncidentStatus.INVESTIGATING.value,
@@ -117,6 +134,8 @@ class PostgresRuntimeIncidentRepository(RuntimeIncidentRepository):
             self.database_session.query(RuntimeIncidentDao)
             .filter(RuntimeIncidentDao.status.in_(active_statuses))
             .order_by(RuntimeIncidentDao.last_seen.desc())
+            .offset(offset)
+            .limit(limit)
             .all()
         )
         return [self._to_incident_model(r) for r in rows]
@@ -204,10 +223,19 @@ class PostgresRuntimeIncidentRepository(RuntimeIncidentRepository):
         )
 
     @staticmethod
-    def _to_incident_model(dao: RuntimeIncidentDao) -> RuntimeIncident:
+    def _to_incident_model(
+            dao: RuntimeIncidentDao,
+            include_error_events: bool = False,
+            event_ids: Optional[List[UUID]] = None,
+    ) -> RuntimeIncident:
         diag = DebugDiagnosis.from_dict(dao.diagnosis) if dao.diagnosis else None
         sugg = DebugSuggestion.from_dict(dao.suggestion) if dao.suggestion else None
-        event_ids = [UUID(e.id) for e in dao.error_events] if dao.error_events else []
+        if event_ids is not None:
+            resolved_event_ids = event_ids
+        elif include_error_events and dao.error_events:
+            resolved_event_ids = [UUID(e.id) for e in dao.error_events]
+        else:
+            resolved_event_ids = []
 
         return RuntimeIncident(
             id=UUID(dao.id),
@@ -223,7 +251,7 @@ class PostgresRuntimeIncidentRepository(RuntimeIncidentRepository):
             first_seen=dao.first_seen,
             last_seen=dao.last_seen,
             occurrence_count=dao.occurrence_count,
-            error_events=event_ids,
+            error_events=resolved_event_ids,
             diagnosis=diag,
             suggestion=sugg,
             notes=dao.notes,

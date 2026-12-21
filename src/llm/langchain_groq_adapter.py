@@ -23,7 +23,7 @@ class LangChainGroqAdapter(BaseLangChainAdapter, LlmAdapter):
             max_retries: int = 2,
             max_tokens: Optional[int] = None,
     ):
-        super().__init__(max_turns=max_turns, system_prompt=system_prompt)
+        super().__init__(max_turns=max_turns, system_prompt=system_prompt, provider_name="groq")
         request_timeout = timeout if timeout is not None else 60.0
         resolved_max_tokens = max_tokens
         if resolved_max_tokens is None and "qwen3.8-27b" in model_name.lower():
@@ -36,6 +36,7 @@ class LangChainGroqAdapter(BaseLangChainAdapter, LlmAdapter):
             temperature=temperature,
             request_timeout=request_timeout,
             max_retries=max_retries,
+            stream_usage=True,
             **extra_kwargs,
         )
         self._bound_model = self._model

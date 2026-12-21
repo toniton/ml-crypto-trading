@@ -28,7 +28,7 @@ class LangChainOpenCodeAdapter(BaseLangChainAdapter, LlmAdapter):
             max_tokens: Optional[int] = None,
             session_id: Optional[str] = None,
     ):
-        super().__init__(max_turns=max_turns, system_prompt=system_prompt)
+        super().__init__(max_turns=max_turns, system_prompt=system_prompt, provider_name="opencode")
         client_kwargs = {
             "model": model_name,
             "api_key": api_key,
@@ -36,6 +36,7 @@ class LangChainOpenCodeAdapter(BaseLangChainAdapter, LlmAdapter):
             "temperature": temperature,
             "request_timeout": self.DEFAULT_TIMEOUT if timeout is None else timeout,
             "max_retries": max_retries,
+            "stream_usage": True,
             "default_headers": self._build_headers(session_id),
         }
         if max_tokens is not None:

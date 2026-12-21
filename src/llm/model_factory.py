@@ -35,8 +35,11 @@ class ModelFactory:
             model_name: Optional[str] = None,
             api_key: Optional[str] = None,
             api_base_url: Optional[str] = None,
+            max_tokens_override: Optional[int] = None,
     ) -> LlmAdapter:
         model = config.get_model(model_name) if model_name else config.default_model
+        if max_tokens_override is not None:
+            model = model.model_copy(update={"max_tokens": max_tokens_override})
         resolved_base_url = api_base_url or model.api_base_url
         builder = cls._provider_builders().get(model.provider, cls._create_ollama)
         return builder(model, api_key, resolved_base_url)
@@ -62,6 +65,7 @@ class ModelFactory:
             base_url=base_url,
             temperature=model.temperature,
             timeout=model.timeout,
+            max_tokens=model.max_tokens,
         )
 
     @classmethod
@@ -116,6 +120,7 @@ class ModelFactory:
             temperature=model.temperature,
             timeout=model.timeout,
             keep_alive=model.keep_alive,
+            max_tokens=model.max_tokens,
         )
 
     @staticmethod

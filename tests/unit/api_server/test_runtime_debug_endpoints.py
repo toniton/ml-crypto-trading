@@ -111,11 +111,16 @@ class TestRuntimeDebugEndpoints(unittest.TestCase):
         self.assertEqual(data["incidents"][0]["id"], str(self.incident_id))
 
     def test_list_active_incidents(self):
-        response = self.client.get("/api/v1/runtime/incidents/active")
+        response = self.client.get("/api/v1/runtime/incidents/active?limit=1&offset=0")
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertIn("active_incidents", data)
         self.assertEqual(len(data["active_incidents"]), 1)
+        self.assertEqual(data["active_incidents"][0]["error_events"], [])
+
+        offset_res = self.client.get("/api/v1/runtime/incidents/active?limit=1&offset=1")
+        self.assertEqual(offset_res.status_code, 200)
+        self.assertEqual(offset_res.json()["active_incidents"], [])
 
     def test_get_incident_detail(self):
         response = self.client.get(f"/api/v1/runtime/incidents/{self.incident_id}")

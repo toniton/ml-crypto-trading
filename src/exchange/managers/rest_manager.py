@@ -16,6 +16,9 @@ from api.interfaces.market_data import MarketData
 from api.interfaces.order import Order
 from api.interfaces.timeframe import Timeframe
 from api.interfaces.trade_action import TradeAction
+from src.core.interfaces.exchange_health_reporter import (
+    ExchangeHealthReporterInterface,
+)
 from src.exchange.interfaces.exchange_rest_manager import ExchangeRestManager
 from src.exchange.registries.rest_registry import RestRegistry
 from src.metrics.collectors.exchange_metrics_collector import ExchangeMetricsCollector
@@ -28,28 +31,46 @@ def _instrument_rest(operation: str):
         @functools.wraps(func)
         def wrapper(self, exchange: str, *args, **kwargs):
             collector = self.metrics_collector
-            if collector is None:
+            reporter = self.health_reporter
+            if collector is None and reporter is None:
                 return func(self, exchange, *args, **kwargs)
 
             cb = CircuitBreakerMonitor.get(cb_name)
             was_opened = cb.opened if cb else False
             start_time = time.perf_counter()
-            collector.record_request(exchange, operation)
+            if collector is not None:
+                collector.record_request(exchange, operation)
             try:
                 result = func(self, exchange, *args, **kwargs)
+                if reporter is not None:
+                    reporter.report_rest_success(exchange, operation)
                 return result
             except CircuitBreakerError as cbe:
-                collector.record_circuit_trip(exchange, operation)
-                collector.record_error(exchange, operation, "CircuitBreakerError")
+                if collector is not None:
+                    collector.record_circuit_trip(exchange, operation)
+                    collector.record_error(exchange, operation, "CircuitBreakerError")
+                if reporter is not None:
+                    reporter.report_rest_failure(
+                        exchange, operation, cbe, circuit_opened=True
+                    )
                 raise cbe
             except Exception as exc:
-                collector.record_error(exchange, operation, type(exc).__name__)
-                if cb and not was_opened and cb.opened:
-                    collector.record_circuit_trip(exchange, operation)
+                if collector is not None:
+                    collector.record_error(exchange, operation, type(exc).__name__)
+                    if cb and not was_opened and cb.opened:
+                        collector.record_circuit_trip(exchange, operation)
+                if reporter is not None:
+                    reporter.report_rest_failure(
+                        exchange,
+                        operation,
+                        exc,
+                        circuit_opened=bool(cb and cb.opened),
+                    )
                 raise exc
             finally:
-                duration_ms = (time.perf_counter() - start_time) * 1000
-                collector.record_duration(exchange, operation, duration_ms)
+                if collector is not None:
+                    duration_ms = (time.perf_counter() - start_time) * 1000
+                    collector.record_duration(exchange, operation, duration_ms)
 
         return wrapper
 
@@ -57,13 +78,22 @@ def _instrument_rest(operation: str):
 
 
 class RestManager(ExchangeRestManager, RestRegistry):
-    def __init__(self, metrics_collector: Optional[ExchangeMetricsCollector] = None):
+    def __init__(
+            self,
+            metrics_collector: Optional[ExchangeMetricsCollector] = None,
+            health_reporter: Optional[ExchangeHealthReporterInterface] = None,
+    ):
         super().__init__()
         self._metrics_collector = metrics_collector
+        self._health_reporter = health_reporter
 
     @property
     def metrics_collector(self) -> Optional[ExchangeMetricsCollector]:
         return self._metrics_collector
+
+    @property
+    def health_reporter(self) -> Optional[ExchangeHealthReporterInterface]:
+        return self._health_reporter
 
     @_instrument_rest("get_market_data")
     @circuit(failure_threshold=5, expected_exception=(HTTPError, RuntimeError), recovery_timeout=60)

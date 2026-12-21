@@ -33,7 +33,7 @@ class RuntimeIncidentRepository(BaseRepository[RuntimeIncident], metaclass=abc.A
         raise NotImplementedError()
 
     @abc.abstractmethod
-    def list_active_incidents(self) -> List[RuntimeIncident]:
+    def list_active_incidents(self, limit: int = 100, offset: int = 0) -> List[RuntimeIncident]:
         raise NotImplementedError()
 
     @abc.abstractmethod

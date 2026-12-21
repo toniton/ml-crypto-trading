@@ -2,6 +2,7 @@
 import unittest
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
+from circuitbreaker import CircuitBreakerError
 from api.interfaces.account_balance import AccountBalance
 from api.interfaces.asset_schedule import AssetSchedule
 from src.trading.accounts.account_manager import AccountManager
@@ -196,3 +197,43 @@ class TestAccountManager(unittest.TestCase):
         with patch.object(self.account_manager, "reconcile_account_balances") as mock_reconcile:
             self.account_manager._on_order_rejected(event)
             mock_reconcile.assert_called_once_with("CRYPTO_DOT_COM")
+
+    def test_init_asset_balance_cooldown_and_circuit_breaker_logging(self):
+        self.mock_session_manager.get_trading_context.return_value = None
+        mock_cb = MagicMock()
+        mock_cb.name = "RestManager._fetch_account_balance"
+        mock_cb.open_remaining = 30
+        mock_cb.failure_count = 5
+        mock_cb.last_failure = RuntimeError("HTTP 401")
+        cb_error = CircuitBreakerError(mock_cb)
+
+        with patch.object(
+            self.account_manager, "get_quote_balance", side_effect=cb_error
+        ) as mock_get_balance:
+            with self.assertLogs(self.account_manager.app_logger.name, level="ERROR") as logs:
+                first = self.account_manager.init_asset_balance(self.mock_asset)
+                second = self.account_manager.init_asset_balance(self.mock_asset)
+
+            self.assertFalse(first)
+            self.assertFalse(second)
+            mock_get_balance.assert_called_once()
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("BTC_USDT", logs.output[0])
+            self.assertNotIn("Traceback", logs.output[0])
+
+    def test_init_asset_balance_clears_cooldown_on_recovery(self):
+        self.mock_session_manager.get_trading_context.return_value = None
+        mock_balance = AccountBalance(currency="USDT", available_balance=Decimal("500.0"))
+
+        with patch.object(
+            self.account_manager, "get_quote_balance", side_effect=RuntimeError("down")
+        ):
+            self.assertFalse(self.account_manager.init_asset_balance(self.mock_asset))
+
+        # Expire cooldown and recover
+        self.account_manager._init_retry_after[self.mock_asset.key] = 0.0
+        with patch.object(
+            self.account_manager, "get_quote_balance", return_value=mock_balance
+        ):
+            self.assertTrue(self.account_manager.init_asset_balance(self.mock_asset))
+            self.assertNotIn(self.mock_asset.key, self.account_manager._init_retry_after)

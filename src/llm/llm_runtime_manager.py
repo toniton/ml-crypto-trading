@@ -12,10 +12,15 @@ from src.database.repositories.providers.postgres_llm_credential_repository impo
     PostgresLlmCredentialRepository,
 )
 from src.entities.llm_credential import LlmCredential
+from src.entities.llm_token_budget import GLOBAL_BUDGET_MODEL_ID
 from src.llm.dynamic_llm_adapter import DynamicLlmAdapter
+from src.llm.llm_pricing_service import LlmPricingService
+from src.llm.llm_token_budget_manager import LlmTokenBudgetManager
+from src.llm.llm_usage_recorder import LlmUsageRecorder
 from src.llm.model_factory import ModelFactory
 from src.llm.tools.tool_factory import ToolFactory
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
+from src.metrics.collectors.llm_metrics_collector import LlmMetricsCollector
 
 
 class LlmRuntimeManager(ApplicationLoggingMixin):
@@ -26,6 +31,7 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
             llm_config: LlmConfig,
             db_manager: DatabaseManager,
             tool_map: Optional[Dict[str, BaseTool]] = None,
+            metrics_collector: Optional[LlmMetricsCollector] = None,
     ):
         self._llm_config = llm_config
         self._db_manager = db_manager
@@ -34,10 +40,36 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
         self._bound_tools: List[BaseTool] = []
         self._active_model_id: str = ""
         self._active_adapter: Optional[LlmAdapter] = None
+        self._metrics_collector = metrics_collector
+        self._pricing_service = LlmPricingService(llm_config)
+        self._usage_recorder = LlmUsageRecorder(
+            db_manager,
+            self._pricing_service,
+            metrics_collector=metrics_collector,
+        )
+        self._budget_manager = LlmTokenBudgetManager(
+            llm_config=llm_config,
+            db_manager=db_manager,
+            pricing_service=self._pricing_service,
+            usage_recorder=self._usage_recorder,
+            metrics_collector=metrics_collector,
+        )
         self._proxy_adapter = DynamicLlmAdapter(self)
 
         # Initialize active model
         self.rebuild_active_adapter()
+
+    @property
+    def budget_manager(self) -> LlmTokenBudgetManager:
+        return self._budget_manager
+
+    @property
+    def pricing_service(self) -> LlmPricingService:
+        return self._pricing_service
+
+    @property
+    def usage_recorder(self) -> LlmUsageRecorder:
+        return self._usage_recorder
 
     @property
     def proxy_adapter(self) -> LlmAdapter:
@@ -47,6 +79,14 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
     def active_model_id(self) -> str:
         with self._lock:
             return self._active_model_id
+
+    @property
+    def active_provider_name(self) -> str:
+        model_id = self.active_model_id
+        try:
+            return self._llm_config.get_model(model_id).provider.value
+        except ValueError:
+            return ""
 
     def set_bound_tools(self, tools: List[BaseTool]) -> None:
         with self._lock:
@@ -109,12 +149,17 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
                 self.app_logger.debug(f"Could not read credentials for '{model_id}' from DB: {exc}")
 
             self._active_model_id = model_id
+            policy = self._budget_manager.resolve_policy(model_id)
+            create_kwargs = {}
+            if policy.max_output_tokens_per_request is not None:
+                create_kwargs["max_tokens_override"] = policy.max_output_tokens_per_request
             try:
                 adapter = ModelFactory.create_model(
                     self._llm_config,
                     model_name=model_config.name,
                     api_key=api_key,
                     api_base_url=api_base_url,
+                    **create_kwargs,
                 )
 
                 # Bind enabled tools
@@ -135,6 +180,47 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
                     f"Could not initialize active LLM model '{model_id}': {exc}"
                 )
                 return None
+
+    def get_adapter_for_model(self, model_id: str) -> Optional[LlmAdapter]:
+        """Build an adapter for a specific registered model (e.g. capability-safe local fallback)."""
+        try:
+            model_config = self._llm_config.get_model(model_id)
+        except ValueError:
+            return None
+
+        api_key = None
+        api_base_url = None
+        try:
+            with self._db_manager.get_unit_of_work() as uow:
+                repo = uow.get_repository(PostgresLlmCredentialRepository)
+                cred = repo.get_by_model_id(model_id)
+                if isinstance(cred, LlmCredential):
+                    api_key = cred.api_key
+                    api_base_url = cred.api_base_url
+        except Exception:  # pylint: disable=broad-except
+            pass
+
+        policy = self._budget_manager.resolve_policy(model_id)
+        create_kwargs = {}
+        if policy.max_output_tokens_per_request is not None:
+            create_kwargs["max_tokens_override"] = policy.max_output_tokens_per_request
+
+        try:
+            adapter = ModelFactory.create_model(
+                self._llm_config,
+                model_name=model_config.name,
+                api_key=api_key,
+                api_base_url=api_base_url,
+                **create_kwargs,
+            )
+            tools_to_bind = self._bound_tools or ToolFactory.get_enabled_tools(
+                self._tool_map, self._llm_config
+            )
+            if tools_to_bind:
+                adapter.bind_tools(tools_to_bind)
+            return adapter
+        except Exception:  # pylint: disable=broad-except
+            return None
 
     def try_failover_adapter(self, failed_reason: str = "") -> Optional[LlmAdapter]:
         """Attempts to switch to another configured model with valid credentials after a provider error."""
@@ -177,6 +263,11 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
                 except Exception:  # pylint: disable=broad-except
                     continue
             return None
+
+    def refresh_adapter_if_budget_affected(self, model_id: str) -> None:
+        """Rebuild the active adapter when a policy update or delete affects it."""
+        if model_id == GLOBAL_BUDGET_MODEL_ID or model_id == self.active_model_id:
+            self.rebuild_active_adapter()
 
     def switch_active_model(self, model_id: str) -> dict:
         with self._lock:
@@ -253,6 +344,7 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
                 else ("••••••••" if has_db_key else None)
             )
 
+            budget_status = self._budget_manager.get_budget_status(mid).model_dump(mode="json")
             result.append({
                 "id": mid,
                 "name": model.name,
@@ -267,6 +359,7 @@ class LlmRuntimeManager(ApplicationLoggingMixin):
                 "masked_api_key": masked_key,
                 "is_active": (mid == active_id),
                 "is_default": model.default,
+                "budget_status": budget_status,
             })
         return result
 
