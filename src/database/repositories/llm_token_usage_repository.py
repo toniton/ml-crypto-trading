@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import abc
 from datetime import datetime
-from typing import Any, Optional
+from typing import Optional
 
 from src.database.repositories.base_repository import BaseRepository
 from src.entities.llm_token_budget import (
@@ -41,12 +41,4 @@ class LlmTokenUsageRepository(BaseRepository[LlmTokenUsageRecord]):
             window_start: datetime,
             now: datetime,
     ) -> WindowUsageTotals:
-        raise NotImplementedError()
-
-    @abc.abstractmethod
-    def get_usage_breakdown(
-            self,
-            window_start: datetime,
-            model_id: Optional[str] = None,
-    ) -> dict[str, Any]:
         raise NotImplementedError()

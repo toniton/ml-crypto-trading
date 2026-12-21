@@ -15,6 +15,10 @@ from src.metrics.models.metric_type import AggregationType, MetricType
 from src.metrics.services.metric_service import MetricService
 
 
+_DEFAULT_RETENTION_SECONDS = 30 * 24 * 3600
+_LLM_USAGE_RETENTION_SECONDS = 90 * 24 * 3600
+
+
 @dataclass(frozen=True)
 class _MetricSpec:
     name: MetricName
@@ -22,6 +26,7 @@ class _MetricSpec:
     unit: MetricUnit
     description: str
     aggregation: AggregationType
+    retention_seconds: int = _DEFAULT_RETENTION_SECONDS
 
 
 _LLM_METRIC_SPECS: tuple[_MetricSpec, ...] = (
@@ -31,6 +36,7 @@ _LLM_METRIC_SPECS: tuple[_MetricSpec, ...] = (
         unit=MetricUnit.CURRENCY,
         description="Cumulative estimated AI spend in USD.",
         aggregation=AggregationType.SUM,
+        retention_seconds=_LLM_USAGE_RETENTION_SECONDS,
     ),
     _MetricSpec(
         name=MetricName.LLM_COST_PER_REQUEST,
@@ -45,6 +51,7 @@ _LLM_METRIC_SPECS: tuple[_MetricSpec, ...] = (
         unit=MetricUnit.COUNT,
         description="Total LLM input tokens consumed.",
         aggregation=AggregationType.SUM,
+        retention_seconds=_LLM_USAGE_RETENTION_SECONDS,
     ),
     _MetricSpec(
         name=MetricName.LLM_TOKENS_OUTPUT_TOTAL,
@@ -52,6 +59,7 @@ _LLM_METRIC_SPECS: tuple[_MetricSpec, ...] = (
         unit=MetricUnit.COUNT,
         description="Total LLM output tokens generated.",
         aggregation=AggregationType.SUM,
+        retention_seconds=_LLM_USAGE_RETENTION_SECONDS,
     ),
     _MetricSpec(
         name=MetricName.LLM_TOKENS_CACHED_TOTAL,
@@ -59,6 +67,7 @@ _LLM_METRIC_SPECS: tuple[_MetricSpec, ...] = (
         unit=MetricUnit.COUNT,
         description="Total prompt-cached LLM input tokens consumed.",
         aggregation=AggregationType.SUM,
+        retention_seconds=_LLM_USAGE_RETENTION_SECONDS,
     ),
     _MetricSpec(
         name=MetricName.LLM_TOKENS_REASONING_TOTAL,
@@ -66,6 +75,7 @@ _LLM_METRIC_SPECS: tuple[_MetricSpec, ...] = (
         unit=MetricUnit.COUNT,
         description="Total LLM reasoning tokens consumed.",
         aggregation=AggregationType.SUM,
+        retention_seconds=_LLM_USAGE_RETENTION_SECONDS,
     ),
     _MetricSpec(
         name=MetricName.LLM_TOKENS_PER_REQUEST,
@@ -80,6 +90,7 @@ _LLM_METRIC_SPECS: tuple[_MetricSpec, ...] = (
         unit=MetricUnit.COUNT,
         description="Total finalized LLM requests.",
         aggregation=AggregationType.SUM,
+        retention_seconds=_LLM_USAGE_RETENTION_SECONDS,
     ),
     _MetricSpec(
         name=MetricName.LLM_REQUEST_DURATION,
@@ -94,6 +105,7 @@ _LLM_METRIC_SPECS: tuple[_MetricSpec, ...] = (
         unit=MetricUnit.COUNT,
         description="Total LLM requests blocked or warned due to budget limits.",
         aggregation=AggregationType.SUM,
+        retention_seconds=_LLM_USAGE_RETENTION_SECONDS,
     ),
     _MetricSpec(
         name=MetricName.LLM_BUDGET_FALLBACK_LOCAL_TOTAL,
@@ -133,6 +145,11 @@ class LlmMetricsCollector(ApplicationLoggingMixin):
         self._metric_service = metric_service
         self._register_definitions()
 
+    @property
+    def metric_service(self) -> MetricService:
+        """Expose the underlying MetricService for shared usage reporting."""
+        return self._metric_service
+
     def _register_definitions(self) -> None:
         for spec in _LLM_METRIC_SPECS:
             try:
@@ -142,6 +159,7 @@ class LlmMetricsCollector(ApplicationLoggingMixin):
                     unit=spec.unit.value,
                     description=spec.description,
                     aggregation=spec.aggregation,
+                    retention_seconds=spec.retention_seconds,
                 )
             except Exception as exc:  # pylint: disable=broad-except
                 self.app_logger.warning(
