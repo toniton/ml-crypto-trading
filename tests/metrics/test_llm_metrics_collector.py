@@ -83,6 +83,37 @@ class TestLlmMetricsCollector:
         }
         assert expected.issubset(registered)
 
+        ninety_days = 90 * 24 * 3600
+        thirty_days = 30 * 24 * 3600
+        assert (
+            service.get_definition(MetricName.LLM_COST_ESTIMATED_TOTAL.value).retention_seconds
+            == ninety_days
+        )
+        assert (
+            service.get_definition(MetricName.LLM_TOKENS_INPUT_TOTAL.value).retention_seconds
+            == ninety_days
+        )
+        assert (
+            service.get_definition(MetricName.LLM_TOKENS_OUTPUT_TOTAL.value).retention_seconds
+            == ninety_days
+        )
+        assert (
+            service.get_definition(MetricName.LLM_REQUESTS_TOTAL.value).retention_seconds
+            == ninety_days
+        )
+        assert (
+            service.get_definition(MetricName.LLM_BUDGET_EXCEEDED_TOTAL.value).retention_seconds
+            == ninety_days
+        )
+        assert (
+            service.get_definition(MetricName.LLM_REQUEST_DURATION.value).retention_seconds
+            == thirty_days
+        )
+        assert (
+            service.get_definition(MetricName.LLM_BUDGET_DAILY_USAGE_PCT.value).retention_seconds
+            == thirty_days
+        )
+
     def test_record_usage_emits_bounded_labels_and_cost(self, db_manager) -> None:
         service = MetricService(db_manager)
         collector = LlmMetricsCollector(service)

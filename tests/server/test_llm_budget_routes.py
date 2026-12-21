@@ -238,3 +238,41 @@ class TestLlmBudgetRoutes:
         assert res_del.status_code == 200
         assert res_del.json()["deleted"] is True
         assert len(refresh_calls) == 3
+
+    def test_usage_endpoint_returns_metrics_backed_report_after_finalize(
+            self,
+            budget_client,
+    ) -> None:
+        from src.entities.llm_token_budget import ExtractedTokenUsage, LlmCallAttribution
+
+        llm_manager = budget_client.app.state.llm_manager
+        budget_mgr = llm_manager.budget_manager
+        handle = budget_mgr.reserve(
+            "groq-qwen",
+            "groq",
+            100,
+            LlmCallAttribution(caller_source="oracle", workflow="market_analysis"),
+        )
+        assert handle is not None
+        budget_mgr.finalize(
+            handle,
+            ExtractedTokenUsage(
+                input_tokens=100,
+                output_tokens=50,
+                reasoning_tokens=10,
+                total_tokens=160,
+            ),
+            status="completed",
+        )
+
+        res = budget_client.get("/api/v1/llm/usage?days=7")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["summary"]["requests"] == 1
+        assert body["summary"]["input_tokens"] == 100
+        assert body["summary"]["output_tokens"] == 50
+        assert body["summary"]["total_tokens"] == 160
+        assert body["summary"]["estimated_cost"] > 0
+        assert len(body["daily"]) == 1
+        assert body["by_caller"][0]["caller_source"] == "oracle"
+        assert body["by_model"][0]["model_id"] == "groq-qwen"
