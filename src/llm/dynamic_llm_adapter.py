@@ -77,10 +77,16 @@ class DynamicLlmAdapter(LlmAdapter):
             self,
             prompt_text: str,
             operation: str,
+            target_adapter: Optional[LlmAdapter] = None,
     ) -> tuple[Optional[ReservationHandle], LlmAdapter]:
+        resolved_adapter = (
+            target_adapter
+            if target_adapter is not None
+            else self._manager.get_active_adapter()
+        )
         budget_mgr = self._get_budget_manager()
         if budget_mgr is None:
-            return None, self._manager.get_active_adapter()
+            return None, resolved_adapter
 
         current = LlmCallContext.current()
         caps = current.required_capabilities
@@ -113,7 +119,7 @@ class DynamicLlmAdapter(LlmAdapter):
                 limit_type="cost",
             )
 
-        return handle, self._manager.get_active_adapter()
+        return handle, resolved_adapter
 
     def _finalize_call(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
@@ -188,7 +194,9 @@ class DynamicLlmAdapter(LlmAdapter):
         )
         failover_prompt = self._build_prompt_text(prompt, history, failover_sys)
         failover_handle, failover_adapter = self._reserve_for_call(
-            failover_prompt, operation="generate"
+            failover_prompt,
+            operation="generate",
+            target_adapter=failover_adapter_candidate,
         )
         failover_completion = ""
         failover_failed = False
@@ -267,7 +275,9 @@ class DynamicLlmAdapter(LlmAdapter):
         )
         failover_prompt = self._build_prompt_text(prompt, history, failover_sys)
         failover_handle, failover_adapter = self._reserve_for_call(
-            failover_prompt, operation="stream"
+            failover_prompt,
+            operation="stream",
+            target_adapter=failover_adapter_candidate,
         )
         failover_chunks: list[str] = []
         failover_failed = False
@@ -339,7 +349,9 @@ class DynamicLlmAdapter(LlmAdapter):
                 )
 
         failover_handle, failover_adapter = self._reserve_for_call(
-            full_prompt, operation="structured"
+            full_prompt,
+            operation="structured",
+            target_adapter=failover_adapter_candidate,
         )
         failover_completion = ""
         failover_failed = False
