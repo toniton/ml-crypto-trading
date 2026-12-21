@@ -337,6 +337,7 @@ class TestConversationSessions(unittest.TestCase):
         vcs = VCSService(db)
         vcs.seed_if_empty(TradingConfig.model_validate(yaml.safe_load(SAMPLE_CONFIG)), author="test", message="seed")
         gateway = AgentGateway(FakeLlmAdapter(), vcs=vcs)
+        tool_metric_service = MetricService(db)
         app = ChatApp.create(
             trading_proxy=make_test_trading_proxy(),
             agent=gateway,
@@ -345,12 +346,12 @@ class TestConversationSessions(unittest.TestCase):
             vcs=vcs,
             llm_manager=make_test_llm_manager(db),
             retention_manager=RetentionManager(db),
+            metric_service=tool_metric_service,
         )
         client = TestClient(app)
         client.get("/api/v1/sessions")
         client.get("/api/v1/sessions")
 
-        tool_metric_service = MetricService(db)
         tool = MetricsTool(metric_service=tool_metric_service)
         res = tool.invoke({"metric_names": ["http.requests"]})
         self.assertIn("Metric: http.requests", res)

@@ -6,7 +6,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import AsyncGenerator, List, Literal, Optional
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, status
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,7 +56,10 @@ from src.metrics.collectors.runtime_metrics_collector import RuntimeMetricsColle
 from src.metrics.services.metric_service import MetricService
 from src.server.log_websocket import LogWebSocketHandler
 from src.server.response_reconstructor import ResponseReconstructor
-from src.server.services.asset_performance_service import AssetPerformanceService
+from src.server.services.asset_performance_service import (
+    AssetPerformanceService,
+    AssetsSummaryResponse,
+)
 from src.server.services.backtest_application_service import BacktestApplicationService
 from src.server.services.backtest_service import BacktestService
 from src.server.services.walk_forward_application_service import WalkForwardApplicationService
@@ -364,6 +367,38 @@ class ChatApp:
         async def order_by_day_endpoint(year: int, month: int, day: int):
             ChatApp._validate_date(year, month, day)
             return order_by_day_service.for_date(year, month, day)
+
+        @app.get("/api/v1/performance/assets/summary", response_model=AssetsSummaryResponse)
+        async def assets_summary_endpoint(
+                req: Request,
+                period: Literal["24h", "7d", "30d", "all"] = Query(default="7d"),
+        ):
+            now = datetime.now(timezone.utc)
+            if period == "24h":
+                start_dt = now - timedelta(days=1)
+            elif period == "7d":
+                start_dt = now - timedelta(days=7)
+            elif period == "30d":
+                start_dt = now - timedelta(days=30)
+            else:
+                start_dt = datetime(2020, 1, 1, tzinfo=timezone.utc)
+
+            raw_assets: Optional[list[dict]] = None
+            try:
+                cfg_svc: ConfigurationService = req.app.state.configuration_service
+                cfg_data = await asyncio.to_thread(cfg_svc.get_config)
+                if isinstance(cfg_data, dict) and isinstance(cfg_data.get("assets"), list):
+                    raw_assets = cfg_data["assets"]
+            except Exception:  # pylint: disable=broad-except
+                raw_assets = None
+
+            return await asyncio.to_thread(
+                asset_performance_service.calculate_assets_summary,
+                configured_assets=raw_assets,
+                period=period,
+                start=start_dt,
+                end=now,
+            )
 
         @app.get("/api/v1/performance/assets/{ticker_symbol}")
         async def asset_performance_endpoint(
