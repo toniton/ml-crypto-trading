@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import collections
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Deque, Dict, List, Optional
 
@@ -133,6 +133,27 @@ class AssetPerformanceResponse(BaseModel):
     portfolio: Optional[PortfolioRiskMetrics] = None
 
 
+class AssetSummaryItem(BaseModel):
+    symbol: str
+    exchange: str = ""
+    latest_price: Optional[float] = None
+    quote_decimals: int = 2
+    realized_pnl: float = 0.0
+    unrealized_pnl: Optional[float] = None
+    total_pnl: float = 0.0
+    pnl_pct: Optional[float] = None
+    trades_count: int = 0
+    has_open_position: bool = False
+    is_track_only: bool = False
+
+
+class AssetsSummaryResponse(BaseModel):
+    period: str
+    start: str
+    end: str
+    assets: List[AssetSummaryItem]
+
+
 class BuyLot:
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
@@ -166,6 +187,7 @@ class TradeExtractionResult:
     trades: List[Trade]
     unmatched_exit_quantity: Decimal
     unmatched_exit_orders: int
+    open_buy_lots: tuple[BuyLot, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -199,6 +221,208 @@ class AssetPerformanceService:
             end,
             orders,
             runtime_snapshot=runtime_snapshot,
+        )
+
+    @staticmethod
+    def _normalize_symbol(symbol: str) -> str:
+        return symbol.strip().replace("/", "_").replace("-", "_").upper()
+
+    def _fetch_market_data_price(self, ticker_symbol: str) -> Optional[float]:
+        if self._trading_proxy is None:
+            return None
+        try:
+            store = self._trading_proxy.get_market_data_store()
+            if store is None:
+                return None
+            candidates = (
+                ticker_symbol,
+                ticker_symbol.replace("_", "/"),
+                ticker_symbol.replace("/", "_"),
+                ticker_symbol.replace("_", "-"),
+            )
+            for candidate in candidates:
+                obs = store.observations(candidate)
+                if obs:
+                    close_val = float(obs[-1].close_price)
+                    if close_val > 0:
+                        return close_val
+        except Exception:  # pylint: disable=broad-except
+            return None
+        return None
+
+    @classmethod
+    def _parse_configured_assets(
+            cls,
+            raw_assets: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        seen: set[tuple[str, str]] = set()
+        parsed: list[dict[str, Any]] = []
+        for raw in raw_assets:
+            if not isinstance(raw, dict):
+                continue
+            symbol = ""
+            if isinstance(raw.get("ticker_symbol"), str) and raw["ticker_symbol"].strip():
+                symbol = raw["ticker_symbol"]
+            elif raw.get("base_ticker_symbol") and raw.get("quote_ticker_symbol"):
+                sep = raw.get("separator") if raw.get("separator") is not None else "_"
+                symbol = f"{raw['base_ticker_symbol']}{sep}{raw['quote_ticker_symbol']}"
+            elif isinstance(raw.get("name"), str) and raw["name"].strip():
+                symbol = raw["name"]
+
+            norm_symbol = cls._normalize_symbol(symbol)
+            if not norm_symbol:
+                continue
+            exchange = str(raw.get("exchange") or "").strip()
+            dedup_key = (norm_symbol, exchange.upper())
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            strategies = raw.get("strategies") or []
+            has_enabled_strategy = any(
+                isinstance(s, dict) and s.get("enabled", True) is not False
+                for s in strategies
+            )
+            quote_decimals_raw = raw.get("quote_decimals", 2)
+            try:
+                quote_decimals = max(0, int(quote_decimals_raw))
+            except (TypeError, ValueError):
+                quote_decimals = 2
+
+            parsed.append({
+                "symbol": symbol.strip().upper(),
+                "norm_symbol": norm_symbol,
+                "exchange": exchange,
+                "quote_decimals": quote_decimals,
+                "is_track_only": not has_enabled_strategy,
+            })
+        return parsed
+
+    def _fetch_all_completed_orders(self, start: datetime, end: datetime) -> List[Order]:
+        try:
+            with self._database_manager.get_unit_of_work() as uow:
+                repository = uow.get_repository(PostgresOrderRepository)
+                return repository.get_completed_by_executed_range(
+                    start=start,
+                    end=end + timedelta(seconds=1),
+                )
+        except Exception:  # pylint: disable=broad-except
+            return []
+
+    def calculate_assets_summary(  # pylint: disable=too-many-locals
+            self,
+            configured_assets: Optional[list[dict[str, Any]]],
+            period: str,
+            start: datetime,
+            end: datetime,
+    ) -> AssetsSummaryResponse:
+        entries = self._parse_configured_assets(configured_assets or [])
+        if not entries and self._trading_proxy is not None:
+            try:
+                for monitored in self._trading_proxy.list_monitored_assets():
+                    norm = self._normalize_symbol(monitored)
+                    if norm:
+                        entries.append({
+                            "symbol": monitored.strip().upper(),
+                            "norm_symbol": norm,
+                            "exchange": "",
+                            "quote_decimals": 2,
+                            "is_track_only": False,
+                        })
+            except Exception:  # pylint: disable=broad-except
+                pass
+
+        all_orders = self._fetch_all_completed_orders(start, end)
+        orders_by_symbol: dict[str, list[Order]] = {}
+        for order in all_orders:
+            key = self._normalize_symbol(order.ticker_symbol)
+            orders_by_symbol.setdefault(key, []).append(order)
+
+        items: List[AssetSummaryItem] = []
+        for entry in entries:
+            symbol = entry["symbol"]
+            norm_symbol = entry["norm_symbol"]
+            asset_orders = orders_by_symbol.get(norm_symbol, [])
+            snapshot = self._fetch_runtime_snapshot(symbol)
+            latest_price = (
+                float(snapshot.latest_price)
+                if (snapshot is not None and snapshot.latest_price is not None and snapshot.latest_price > 0)
+                else self._fetch_market_data_price(symbol)
+            )
+
+            extraction = self.extract_trades_with_audit(symbol, asset_orders)
+            realized_dec = sum((t.net_pnl for t in extraction.trades), Decimal("0"))
+            trades_count = len(extraction.trades)
+            open_qty = sum((lot.remaining_qty for lot in extraction.open_buy_lots), Decimal("0"))
+            open_cost_basis = sum(
+                (lot.remaining_qty * (lot.buy_price + lot.fee_per_unit) for lot in extraction.open_buy_lots),
+                Decimal("0"),
+            )
+            snapshot_pos_qty = (
+                snapshot.position_quantity
+                if (snapshot is not None and snapshot.position_quantity is not None)
+                else 0.0
+            )
+            has_open_position = bool(snapshot_pos_qty > 0 or open_qty > Decimal("0"))
+
+            unrealized_dec = Decimal("0")
+            unrealized_pnl: Optional[float] = None
+            if latest_price is not None and open_qty > Decimal("0"):
+                unrealized_dec = self._calculate_open_lots_pnl(
+                    collections.deque(extraction.open_buy_lots),
+                    Decimal(str(latest_price)),
+                )
+                unrealized_pnl = float(
+                    unrealized_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                )
+
+            total_pnl_dec = realized_dec + unrealized_dec
+            pnl_pct: Optional[float] = None
+            if trades_count > 0 or has_open_position:
+                base_equity = Decimal("0")
+                if snapshot is not None and snapshot.starting_balance and snapshot.starting_balance > 0:
+                    base_equity = Decimal(str(snapshot.starting_balance))
+                elif snapshot is not None and snapshot.available_balance and snapshot.available_balance > 0:
+                    base_equity = Decimal(str(snapshot.available_balance)) + open_cost_basis
+                elif open_cost_basis > Decimal("0"):
+                    base_equity = open_cost_basis
+                else:
+                    base_equity = sum(
+                        (
+                            Decimal(str(o.quantity or 0)) * Decimal(str(o.fill_price or o.price or 0))
+                            for o in asset_orders
+                            if "BUY" in o.trade_action.value.upper()
+                        ),
+                        Decimal("0"),
+                    )
+                if base_equity > Decimal("0"):
+                    pnl_pct = round(float((total_pnl_dec / base_equity) * Decimal("100")), 2)
+
+            items.append(
+                AssetSummaryItem(
+                    symbol=symbol,
+                    exchange=entry["exchange"],
+                    latest_price=latest_price,
+                    quote_decimals=entry["quote_decimals"],
+                    realized_pnl=float(
+                        realized_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    ),
+                    unrealized_pnl=unrealized_pnl,
+                    total_pnl=float(
+                        total_pnl_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    ),
+                    pnl_pct=pnl_pct,
+                    trades_count=trades_count,
+                    has_open_position=has_open_position,
+                    is_track_only=entry["is_track_only"],
+                )
+            )
+
+        return AssetsSummaryResponse(
+            period=period,
+            start=start.isoformat(),
+            end=end.isoformat(),
+            assets=items,
         )
 
     def _fetch_runtime_snapshot(self, ticker_symbol: str) -> Optional[AssetRuntimeSnapshot]:
@@ -352,6 +576,7 @@ class AssetPerformanceService:
             trades=matched_trades,
             unmatched_exit_quantity=unmatched_exit_quantity,
             unmatched_exit_orders=unmatched_exit_orders,
+            open_buy_lots=tuple(buy_lots),
         )
 
     @classmethod
