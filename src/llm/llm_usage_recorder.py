@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal
 from typing import Any, Optional
 
 from src.core.interfaces.database_manager import DatabaseManager
@@ -21,6 +20,7 @@ from src.entities.llm_token_budget import (
 from src.llm.llm_pricing_service import LlmPricingService
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.metrics.collectors.llm_metrics_collector import LlmMetricsCollector
+from src.metrics.services.llm_metrics_usage_reporter import LlmMetricsUsageReporter
 
 
 class LlmUsageRecorder(ApplicationLoggingMixin):
@@ -31,10 +31,16 @@ class LlmUsageRecorder(ApplicationLoggingMixin):
             db_manager: DatabaseManager,
             pricing_service: LlmPricingService,
             metrics_collector: Optional[LlmMetricsCollector] = None,
+            usage_reporter: Optional[LlmMetricsUsageReporter] = None,
     ):
         self._db_manager = db_manager
         self._pricing_service = pricing_service
         self._metrics_collector = metrics_collector
+        self._usage_reporter = usage_reporter or (
+            LlmMetricsUsageReporter(metrics_collector.metric_service)
+            if metrics_collector is not None
+            else None
+        )
 
     def finalize_usage(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
@@ -113,53 +119,10 @@ class LlmUsageRecorder(ApplicationLoggingMixin):
             window_start: datetime,
             model_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Return multi-dimensional usage and cost breakdown."""
-        try:
-            with self._db_manager.get_unit_of_work() as uow:
-                usage_repo = uow.get_repository(PostgresLlmTokenUsageRepository)
-                report = usage_repo.get_usage_breakdown(
-                    window_start=window_start,
-                    model_id=model_id,
-                )
-                if isinstance(report, dict) and "daily" in report:
-                    total_tokens = sum(
-                        int(d.get("total_tokens", 0)) for d in report["daily"]
-                    )
-                    total_input = sum(
-                        int(d.get("input_tokens", 0)) for d in report["daily"]
-                    )
-                    total_output = sum(
-                        int(d.get("output_tokens", 0)) for d in report["daily"]
-                    )
-                    total_cost = sum(
-                        Decimal(str(d.get("estimated_cost", 0)))
-                        for d in report["daily"]
-                    )
-                    total_requests = sum(
-                        int(d.get("requests", 0)) for d in report["daily"]
-                    )
-                    return {
-                        "summary": {
-                            "input_tokens": total_input,
-                            "output_tokens": total_output,
-                            "total_tokens": total_tokens,
-                            "estimated_cost": float(total_cost),
-                            "requests": total_requests,
-                        },
-                        **report,
-                    }
-        except Exception as exc:  # pylint: disable=broad-except
-            self.app_logger.warning("Could not query LLM usage breakdown: %s", exc)
-
-        return {
-            "summary": {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "estimated_cost": 0.0,
-                "requests": 0,
-            },
-            "daily": [],
-            "by_caller": [],
-            "by_model": [],
-        }
+        """Return multi-dimensional usage and cost breakdown from MetricService."""
+        if self._usage_reporter is None:
+            return LlmMetricsUsageReporter.empty_report()
+        return self._usage_reporter.get_usage_report(
+            window_start=window_start,
+            model_id=model_id,
+        )

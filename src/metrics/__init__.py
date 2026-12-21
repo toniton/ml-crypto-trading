@@ -20,6 +20,7 @@ from src.metrics.models.metric_type import (
     default_aggregation,
 )
 from src.metrics.models.retention_policy import RetentionPolicy, RetentionResult
+from src.metrics.services.llm_metrics_usage_reporter import LlmMetricsUsageReporter
 from src.metrics.services.metric_service import MetricService
 from src.metrics.services.retention_engine import RetentionEngine
 from src.metrics.services.retention_scheduler import RetentionScheduler
@@ -34,6 +35,7 @@ __all__ = [
     "ExchangeMetricsCollector",
     "InMemoryMetricRepository",
     "LlmMetricsCollector",
+    "LlmMetricsUsageReporter",
     "MetricBuffer",
     "MetricDefinition",
     "MetricPoint",

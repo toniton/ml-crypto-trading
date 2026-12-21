@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, List, Optional
+from typing import List, Optional
 
 from sqlalchemy import and_, func, or_
 
@@ -234,77 +234,3 @@ class PostgresLlmTokenUsageRepository(LlmTokenUsageRepository):
             estimated_cost=Decimal(str(row[5] or 0)),
             request_count=int(row[6] or 0),
         )
-
-    @staticmethod
-    def _accumulate_bucket(
-            buckets: dict[str, dict[str, Any]],
-            key_field: str,
-            key_value: str,
-            dao: LlmTokenUsageDao,
-            cost: Decimal,
-    ) -> None:
-        bucket = buckets.setdefault(
-            key_value,
-            {
-                key_field: key_value,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "estimated_cost": Decimal("0"),
-                "requests": 0,
-            },
-        )
-        bucket["input_tokens"] += dao.input_tokens
-        bucket["output_tokens"] += dao.output_tokens
-        bucket["total_tokens"] += dao.total_tokens
-        bucket["estimated_cost"] += cost
-        bucket["requests"] += 1
-
-    @staticmethod
-    def _serialize_buckets(buckets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [{**item, "estimated_cost": float(item["estimated_cost"])} for item in buckets]
-
-    def get_usage_breakdown(
-            self,
-            window_start: datetime,
-            model_id: Optional[str] = None,
-    ) -> dict[str, Any]:
-        filters = [
-            LlmTokenUsageDao.created_timestamp >= window_start,
-            LlmTokenUsageDao.status.in_(["completed", "failed"]),
-        ]
-        if model_id is not None:
-            filters.append(LlmTokenUsageDao.model_id == model_id)
-
-        rows = (
-            self._query_for_tenant()
-            .filter(and_(*filters))
-            .order_by(LlmTokenUsageDao.created_timestamp.asc())
-            .all()
-        )
-
-        by_day: dict[str, dict[str, Any]] = {}
-        by_caller: dict[str, dict[str, Any]] = {}
-        by_model: dict[str, dict[str, Any]] = {}
-
-        for dao in rows:
-            ts = dao.created_timestamp or datetime.now(timezone.utc)
-            day_key = ts.astimezone(timezone.utc).strftime("%Y-%m-%d")
-            cost = (
-                Decimal(str(dao.estimated_cost))
-                if dao.estimated_cost is not None
-                else Decimal("0")
-            )
-            self._accumulate_bucket(by_day, "date", day_key, dao, cost)
-            self._accumulate_bucket(by_caller, "caller_source", dao.caller_source or "other", dao, cost)
-            self._accumulate_bucket(by_model, "model_id", dao.model_id, dao, cost)
-
-        return {
-            "daily": self._serialize_buckets(list(by_day.values())),
-            "by_caller": self._serialize_buckets(
-                sorted(by_caller.values(), key=lambda x: x["total_tokens"], reverse=True)
-            ),
-            "by_model": self._serialize_buckets(
-                sorted(by_model.values(), key=lambda x: x["total_tokens"], reverse=True)
-            ),
-        }
