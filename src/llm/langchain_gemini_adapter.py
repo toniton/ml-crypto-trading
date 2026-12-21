@@ -27,7 +27,11 @@ class LangChainGeminiAdapter(BaseLangChainAdapter, LlmAdapter):
             max_tokens: Optional[int] = None,
             thinking_budget: int | None | object = _UNSET,
     ):
-        super().__init__(max_turns=max_turns, system_prompt=system_prompt)
+        super().__init__(
+            max_turns=max_turns,
+            system_prompt=system_prompt,
+            provider_name="gemini",
+        )
         request_timeout = self.DEFAULT_TIMEOUT if timeout is None else timeout
         resolved_thinking_budget = (
             self._default_thinking_budget(model_name)

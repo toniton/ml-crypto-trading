@@ -33,6 +33,7 @@ class TestLangChainGroqAdapter(unittest.TestCase):
             temperature=0.0,
             request_timeout=60.0,
             max_retries=2,
+            stream_usage=True,
         )
 
     @patch("src.llm.langchain_groq_adapter.ChatOpenAI")
@@ -60,6 +61,7 @@ class TestLangChainGroqAdapter(unittest.TestCase):
             temperature=0.0,
             request_timeout=30.0,
             max_retries=2,
+            stream_usage=True,
         )
 
     @patch("src.llm.langchain_groq_adapter.ChatOpenAI")

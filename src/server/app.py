@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -40,6 +41,8 @@ from src.events.agent_events import (
     AgentExperimentRunRequestedEvent,
 )
 from src.events.message_event_bus import CallbackSubscription
+from src.llm.llm_call_context import LlmCallContext
+from src.llm.llm_token_budget_manager import TokenBudgetExceededError
 from src.logging.factory import LoggingFactory
 from src.metrics.api.metric_routes import create_metric_router
 from src.retention.manager import RetentionManager
@@ -185,6 +188,7 @@ class ChatApp:
             retention_manager: RetentionManager,
             runtime_debug_service: Optional[RuntimeDebugService] = None,
             exchange_credential_manager: Optional[ExchangeCredentialManager] = None,
+            metric_service: Optional[MetricService] = None,
     ) -> FastAPI:
         conversation_service = ConversationService(db_manager)
         configuration_service = ConfigurationService(db_manager)
@@ -204,7 +208,7 @@ class ChatApp:
             dataset_service=dataset_service,
         )
 
-        metric_service = MetricService(db_manager)
+        metric_service = metric_service or MetricService(db_manager)
         request_collector = RequestMetricsCollector(metric_service)
         runtime_collector = RuntimeMetricsCollector(metric_service)
         order_lifecycle_collector = OrderLifecycleCollector(metric_service, db_manager)
@@ -928,16 +932,28 @@ class ChatApp:
                     yield ChatApp.format_event(
                         AIEvent(type="session", message_id=message_id, payload={"session_id": session_id})
                     )
-                    async for event in gateway.stream(prompt_text, history=history, message_id=message_id):
-                        reconstructor.feed(event)
-                        ChatApp._capture(event, blocks, tokens)
-                        if event.type == "done":
-                            payload = event.payload if isinstance(event.payload, dict) else {}
-                            if payload.get("proposal") is not None:
-                                proposal = payload["proposal"]
-                                if proposal_store is not None:
-                                    proposal_store.register(message_id, proposal)
-                        yield ChatApp.format_event(event)
+                    with LlmCallContext.scope(
+                        caller_source="chat",
+                        workflow="interactive_chat",
+                        operation="chat_stream",
+                        request_id=message_id,
+                    ):
+                        async for event in gateway.stream(
+                            prompt_text,
+                            history=history,
+                            message_id=message_id,
+                        ):
+                            reconstructor.feed(event)
+                            ChatApp._capture(event, blocks, tokens)
+                            if event.type == "done":
+                                payload = event.payload if isinstance(event.payload, dict) else {}
+                                if payload.get("proposal") is not None:
+                                    proposal = payload["proposal"]
+                                    if proposal_store is not None:
+                                        proposal_store.register(message_id, proposal)
+                            yield ChatApp.format_event(event)
+                except TokenBudgetExceededError as exc:
+                    yield f"event: error\ndata: {json.dumps(exc.to_dict())}\n\n"
                 except Exception as exc:  # pylint: disable=broad-except
                     error_msg = str(exc).replace("\n", " ").replace("\r", " ")
                     yield f"event: error\ndata: {error_msg}\n\n"

@@ -14,6 +14,7 @@ from src.agent.oracle.oracle_summary import OracleSummary
 from src.core.interfaces.event import Event
 from src.core.interfaces.event_bus import EventBus
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.core.llm_call_context import LlmCallContext
 from src.events.message_event_bus import CallbackSubscription
 from src.logging.agent_logging_mixin import AgentLoggingMixin
 
@@ -116,7 +117,15 @@ class OracleService(AgentLoggingMixin):
             session_id = self._context.session_id
             primary_symbol = self._primary_symbol(self._context)
         self.agent_logger.info("Generating Oracle summary from accumulated context...")
-        summary_text = self._llm.generate(prompt, system_prompt=ORACLE_SYSTEM_PROMPT)
+        with LlmCallContext.scope(
+            caller_source="oracle",
+            agent_name="oracle",
+            workflow="scheduled_analysis",
+            operation="generate",
+            required_capabilities=("tools",),
+            critical=False,
+        ):
+            summary_text = self._llm.generate(prompt, system_prompt=ORACLE_SYSTEM_PROMPT)
         return OracleSummary(
             summary=summary_text,
             market_state=market_state,
