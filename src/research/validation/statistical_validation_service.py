@@ -53,6 +53,7 @@ class StatisticalValidationService:
         periods_per_year: Optional[float] = None,
         market_returns: Optional[Sequence[float]] = None,
         positions: Optional[Sequence[float]] = None,
+        selected_candidate_id: Optional[str] = None,
     ) -> StatisticalValidationReport:
         """Run full statistical validation (inference, DSR, PBO, placebos) on a return series."""
         finite_arr = np.asarray(returns, dtype=np.float64)
@@ -62,6 +63,7 @@ class StatisticalValidationService:
             return StatisticalValidationReport(
                 ticker_symbol=ticker_symbol,
                 source_run_id=source_run_id,
+                selected_candidate_id=selected_candidate_id,
                 status="INSUFFICIENT_DATA",
                 assessment=(
                     f"Only {finite_count} finite return observation(s) available; at least "
@@ -100,6 +102,7 @@ class StatisticalValidationService:
         return StatisticalValidationReport(
             ticker_symbol=ticker_symbol,
             source_run_id=source_run_id,
+            selected_candidate_id=selected_candidate_id,
             status="SUFFICIENT",
             inference=inference,
             deflated_sharpe=dsr,
