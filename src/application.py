@@ -79,6 +79,7 @@ from src.recorder.market_data_store import MarketDataStore
 from src.server.server import ApiServer
 from src.server.services.conversation_service import ConversationService
 from src.server.services.dataset_service import DatasetService
+from src.server.services.demo_data_seeder import DemoDataSeeder
 from src.server.timeline_projector import TimelineProjector
 from src.trading.activity import AssetActivityTracker
 from src.trading.live_trading_scheduler import LiveTradingScheduler
@@ -284,11 +285,29 @@ class Application(ApplicationLoggingMixin):
         self._vcs = VCSService(db_manager)
 
         active_config = self._resolve_active_config()
+        if self._application_config.simulated and self._application_config.seed_demo_data:
+            self._seed_demo_data(db_manager)
         self._assets = active_config.assets
         self._dynamic_quantity = active_config.dynamic_quantity
         self._trading_config = active_config
 
         self._startup_live(db_manager)
+
+    def _seed_demo_data(self, db_manager: DatabaseManager) -> None:
+        if self._vcs is None:
+            return
+        try:
+            summary = DemoDataSeeder(
+                db_manager=db_manager,
+                vcs_service=self._vcs,
+            ).seed_if_needed()
+            self.app_logger.info(
+                "Demo seed finished: seeded=%s skipped=%s",
+                summary.seeded_assets,
+                summary.skipped_assets,
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            self.app_logger.warning("Demo seed skipped due to error: %s", exc)
 
     def _resolve_active_config(self) -> TradingConfig:
         self._ensure_config_store_seeded(self._seed_trading_config)
