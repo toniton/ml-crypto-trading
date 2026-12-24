@@ -71,7 +71,7 @@ def _make_trade(
         gross_pnl=Decimal(str(gross_pnl)),
         fees=Decimal(str(fees)),
         net_pnl=Decimal(str(net)),
-        return_pct=Decimal(str(net / max(notional, 1e-6))),
+        return_pct=Decimal(str((net / max(notional, 1e-6)) * 100.0)),
         duration_seconds=duration_seconds,
         entry_timestamp=1_700_000_000.0 + idx * 3600.0,
         exit_timestamp=1_700_000_000.0 + idx * 3600.0 + duration_seconds,
@@ -264,6 +264,43 @@ class TestDriftClassifierAndTool:
         }
         assert expected.issubset(set(classified.categories))
         assert len(classified.distributions) == 2
+
+    def test_drift_classifier_preserves_trade_return_pct_scale(self) -> None:
+        live_trade = Trade.create(
+            ticker_symbol="BTC_USD",
+            entry_order_uuid="le1",
+            exit_order_uuid="lx1",
+            entry_price=Decimal("100"),
+            exit_price=Decimal("105"),
+            quantity=Decimal("1"),
+            entry_fee=Decimal("0"),
+            exit_fee=Decimal("0"),
+            entry_timestamp=1000.0,
+            exit_timestamp=4600.0,
+        )
+        sim_trade = Trade.create(
+            ticker_symbol="BTC_USD",
+            entry_order_uuid="se1",
+            exit_order_uuid="sx1",
+            entry_price=Decimal("100"),
+            exit_price=Decimal("97.5"),
+            quantity=Decimal("1"),
+            entry_fee=Decimal("0"),
+            exit_fee=Decimal("0"),
+            entry_timestamp=1000.0,
+            exit_timestamp=4600.0,
+        )
+
+        classified = DriftClassifier.classify(
+            live_trades=[live_trade],
+            simulated_trades=[sim_trade],
+        )
+
+        ret_dist = next(
+            d for d in classified.distributions if d.metric == "trade_return_pct"
+        )
+        assert ret_dist.live_p50 == pytest.approx(5.0)
+        assert ret_dist.simulated_p50 == pytest.approx(-2.5)
 
     def test_research_report_tool_formats_summary(self) -> None:
         svc = StatisticalValidationService(placebo_count=20, bootstrap_samples=80, seed=1)

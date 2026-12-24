@@ -211,8 +211,8 @@ class DriftClassifier:
                 round(float(np.percentile(arr, 90)), 4),
             )
 
-        live_rets = [float(t.return_pct) * 100.0 for t in (live_trades or [])]
-        sim_rets = [float(t.return_pct) * 100.0 for t in (simulated_trades or [])]
+        live_rets = [float(t.return_pct) for t in (live_trades or [])]
+        sim_rets = [float(t.return_pct) for t in (simulated_trades or [])]
         lp10, lp50, lp90 = _quantiles(live_rets)
         sp10, sp50, sp90 = _quantiles(sim_rets)
 
