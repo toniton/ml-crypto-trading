@@ -27,6 +27,9 @@ from src.database.repositories.providers.postgres_trade_repository import (
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.research.capacity.capital_sensitivity_service import CapitalSensitivityService
 from src.research.robustness.robustness_analyzer import RobustnessAnalyzer
+from src.research.validation.return_frequency_estimator import (
+    ReturnFrequencyEstimator,
+)
 from src.research.validation.statistical_validation_service import (
     StatisticalValidationService,
 )
@@ -95,20 +98,37 @@ class ResearchReportService(ApplicationLoggingMixin):
             )
 
         returns = self._extract_return_series(primary_result)
+        trade_periods_per_year = ReturnFrequencyEstimator.estimate_from_trades(
+            primary_result.trades
+        )
+        series_periods_per_year = (
+            ReturnFrequencyEstimator.estimate_from_timestamps(
+                [pt.timestamp for pt in primary_result.portfolio_snapshots]
+            )
+            if primary_result.portfolio_snapshots
+            and len(primary_result.portfolio_snapshots) >= 6
+            else trade_periods_per_year
+        )
         validation = self._validation.validate(
             ticker_symbol=ticker_symbol,
             returns=returns,
             raw_trials=raw_trials,
             trial_return_matrix=trial_matrix,
             source_run_id=primary_result.session_id,
+            periods_per_year=series_periods_per_year,
         )
         initial_balance = float(primary_result.initial_balance)
-        robustness = self._robustness.analyze(primary_result.trades, initial_balance=initial_balance)
+        robustness = self._robustness.analyze(
+            primary_result.trades,
+            initial_balance=initial_balance,
+            periods_per_year=trade_periods_per_year,
+        )
         capacity = self._capacity.evaluate(
             ticker_symbol=ticker_symbol,
             trades=primary_result.trades,
             base_initial_balance=initial_balance,
             capital_tiers=capital_tiers or CapitalSensitivityService.DEFAULT_CAPITAL_TIERS,
+            periods_per_year=trade_periods_per_year,
         )
         drift_report = self._detect_drift_report(ticker_symbol, running_commit)
         drift_classification: Optional[ClassifiedDriftReport] = None
@@ -158,6 +178,9 @@ class ResearchReportService(ApplicationLoggingMixin):
                 ticker_symbol=ticker_symbol,
                 notes=[f"No completed backtest found for {ticker_symbol}."],
             )
+        trade_periods_per_year = ReturnFrequencyEstimator.estimate_from_trades(
+            primary_result.trades
+        )
         return self._capacity.evaluate(
             ticker_symbol=ticker_symbol,
             trades=primary_result.trades,
@@ -165,6 +188,7 @@ class ResearchReportService(ApplicationLoggingMixin):
             avg_bar_notional_volume=avg_bar_notional_volume,
             avg_volatility=avg_volatility,
             capital_tiers=capital_tiers or CapitalSensitivityService.DEFAULT_CAPITAL_TIERS,
+            periods_per_year=trade_periods_per_year,
         )
 
     def _resolve_running_commit(self) -> Optional[str]:

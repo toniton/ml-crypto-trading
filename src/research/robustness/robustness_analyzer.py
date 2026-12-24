@@ -24,6 +24,7 @@ class RobustnessAnalyzer:
         trades: Sequence[Trade],
         initial_balance: float = 10_000.0,
         cost_multipliers: Sequence[float] = DEFAULT_COST_MULTIPLIERS,
+        periods_per_year: Optional[float] = None,
     ) -> RobustnessReport:
         """Compute cost-stress curve, break-even cost multiplier, and regime concentration."""
         if not trades:
@@ -38,7 +39,12 @@ class RobustnessAnalyzer:
         base_fees = np.array([float(t.fees) for t in trades], dtype=np.float64)
 
         stress_points: list[CostStressPoint] = []
-        ann = math.sqrt(self._periods_per_year)
+        effective_ppy = (
+            float(periods_per_year)
+            if periods_per_year is not None and periods_per_year > 0.0
+            else self._periods_per_year
+        )
+        ann = math.sqrt(effective_ppy)
         for mult in cost_multipliers:
             scaled_net = gross_pnls - (base_costs * float(mult))
             equity = balance + np.cumsum(scaled_net)
