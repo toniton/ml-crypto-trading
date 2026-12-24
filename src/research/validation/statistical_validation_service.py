@@ -51,6 +51,8 @@ class StatisticalValidationService:
         trial_return_matrix: Optional[Sequence[Sequence[float]]] = None,
         source_run_id: Optional[str] = None,
         periods_per_year: Optional[float] = None,
+        market_returns: Optional[Sequence[float]] = None,
+        positions: Optional[Sequence[float]] = None,
     ) -> StatisticalValidationReport:
         """Run full statistical validation (inference, DSR, PBO, placebos) on a return series."""
         finite_arr = np.asarray(returns, dtype=np.float64)
@@ -85,7 +87,12 @@ class StatisticalValidationService:
             if trial_return_matrix is not None
             else PboResult(available=False, note="Multi-trial return matrix not provided.")
         )
-        placebo = self._placebo.run(returns, periods_per_year=periods_per_year)
+        placebo = self._placebo.run(
+            returns,
+            market_returns=market_returns,
+            positions=positions,
+            periods_per_year=periods_per_year,
+        )
 
         outstanding = self._collect_outstanding_requirements(inference, dsr, pbo, placebo)
         assessment = self._build_assessment(inference, dsr, pbo, placebo, outstanding)

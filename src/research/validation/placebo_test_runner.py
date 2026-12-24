@@ -53,6 +53,9 @@ class PlaceboTestRunner:
             mkt = np.asarray(market_returns, dtype=np.float64)
             pos = np.asarray(positions, dtype=np.float64)
             if mkt.size == pos.size == n and mkt.size >= 8 and np.all(np.isfinite(mkt)) and np.all(np.isfinite(pos)):
+                # Compare unshifted and shifted exposures on the same gross return basis
+                # so rounding/fee offsets cannot fabricate timing alpha for constant exposure.
+                observed_sr = self._sharpe(pos * mkt, ann)
                 placebo_sharpes = self._circular_shift_placebos(mkt, pos, rng, ann)
                 method = "circular signal-shift"
             else:
@@ -62,8 +65,9 @@ class PlaceboTestRunner:
             placebo_sharpes = self._block_sign_flip_placebos(strat_arr, rng, ann)
             method = "block sign-flip"
 
-        ge_count = int(np.sum(placebo_sharpes >= observed_sr))
-        outperformed = int(np.sum(observed_sr > placebo_sharpes))
+        tol = 1e-9
+        ge_count = int(np.sum(placebo_sharpes >= observed_sr - tol))
+        outperformed = int(np.sum(observed_sr > placebo_sharpes + tol))
         empirical_p = float(ge_count + 1) / float(self._placebo_count + 1)
 
         return PlaceboTestResult(

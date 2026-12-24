@@ -34,6 +34,9 @@ from src.research.validation.return_frequency_estimator import (
 from src.research.validation.statistical_validation_service import (
     StatisticalValidationService,
 )
+from src.research.validation.strategy_series_extractor import (
+    StrategySeriesExtractor,
+)
 from src.vcs.application.service import VCSService
 from src.vcs.domain.exceptions import VcsError
 
@@ -98,25 +101,24 @@ class ResearchReportService(ApplicationLoggingMixin):
                 outstanding_requirements=list(empty_validation.outstanding_requirements),
             )
 
-        returns = self._extract_return_series(primary_result)
+        extracted = StrategySeriesExtractor.extract(primary_result)
         trade_periods_per_year = ReturnFrequencyEstimator.estimate_from_trades(
             primary_result.trades
         )
         series_periods_per_year = (
-            ReturnFrequencyEstimator.estimate_from_timestamps(
-                [pt.timestamp for pt in primary_result.portfolio_snapshots]
-            )
-            if primary_result.portfolio_snapshots
-            and len(primary_result.portfolio_snapshots) >= 6
+            ReturnFrequencyEstimator.estimate_from_timestamps(extracted.timestamps)
+            if extracted.source == "snapshots"
             else trade_periods_per_year
         )
         validation = self._validation.validate(
             ticker_symbol=ticker_symbol,
-            returns=returns,
+            returns=extracted.strategy_returns,
             raw_trials=raw_trials,
             trial_return_matrix=trial_matrix,
             source_run_id=primary_result.session_id,
             periods_per_year=series_periods_per_year,
+            market_returns=extracted.market_returns,
+            positions=extracted.positions,
         )
         initial_balance = float(primary_result.initial_balance)
         robustness = self._robustness.analyze(
