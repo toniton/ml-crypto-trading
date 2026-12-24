@@ -28,6 +28,7 @@ class PlaceboTestRunner:
         strategy_returns: Sequence[float],
         market_returns: Optional[Sequence[float]] = None,
         positions: Optional[Sequence[float]] = None,
+        periods_per_year: Optional[float] = None,
     ) -> PlaceboTestResult:
         """Run structure-preserving placebo permutations and compute empirical p-value."""
         strat_arr = np.asarray(strategy_returns, dtype=np.float64)
@@ -39,7 +40,12 @@ class PlaceboTestRunner:
                 note=f"Placebo testing requires at least 8 return observations (got {n}).",
             )
 
-        ann = math.sqrt(self._periods_per_year)
+        effective_ppy = (
+            float(periods_per_year)
+            if periods_per_year is not None and periods_per_year > 0.0
+            else self._periods_per_year
+        )
+        ann = math.sqrt(effective_ppy)
         observed_sr = self._sharpe(strat_arr, ann)
         rng = np.random.default_rng(self._seed)
 

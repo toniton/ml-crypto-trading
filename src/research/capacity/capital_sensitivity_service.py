@@ -28,7 +28,7 @@ class CapitalSensitivityService:
         self._periods_per_year = float(periods_per_year)
         self._target_sharpe_floor = float(target_sharpe_floor)
 
-    def evaluate(
+    def evaluate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         ticker_symbol: str,
         trades: Sequence[Trade],
@@ -36,6 +36,7 @@ class CapitalSensitivityService:
         avg_bar_notional_volume: float = DEFAULT_BAR_NOTIONAL_VOLUME,
         avg_volatility: float = 0.015,
         capital_tiers: Sequence[float] = DEFAULT_CAPITAL_TIERS,
+        periods_per_year: Optional[float] = None,
     ) -> CapitalCapacityReport:
         """Estimate capacity-adjusted performance across capital sizes."""
         if not trades:
@@ -47,7 +48,12 @@ class CapitalSensitivityService:
 
         base_cap = max(1.0, float(base_initial_balance))
         bar_vol = max(1.0, float(avg_bar_notional_volume))
-        ann = math.sqrt(self._periods_per_year)
+        effective_ppy = (
+            float(periods_per_year)
+            if periods_per_year is not None and periods_per_year > 0.0
+            else self._periods_per_year
+        )
+        ann = math.sqrt(effective_ppy)
 
         tiers: list[CapitalTierMetrics] = []
         max_practical: Optional[float] = None

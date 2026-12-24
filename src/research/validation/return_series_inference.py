@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from typing import Optional, Sequence
 
 import numpy as np
 
@@ -25,7 +25,11 @@ class ReturnSeriesInference:
         self._bootstrap_samples = max(50, int(bootstrap_samples))
         self._seed = int(seed)
 
-    def evaluate(self, returns: Sequence[float]) -> ReturnInferenceResult:
+    def evaluate(
+        self,
+        returns: Sequence[float],
+        periods_per_year: Optional[float] = None,
+    ) -> ReturnInferenceResult:
         """Compute Sharpe, autocorrelation-adjusted SE/t/p, moments, and block-bootstrap CIs."""
         arr = np.asarray(returns, dtype=np.float64)
         arr = arr[np.isfinite(arr)]
@@ -35,9 +39,14 @@ class ReturnSeriesInference:
                 f"At least {self.MIN_OBSERVATIONS} finite return observations are required (got {n})."
             )
 
+        effective_ppy = (
+            float(periods_per_year)
+            if periods_per_year is not None and periods_per_year > 0.0
+            else self._periods_per_year
+        )
         mean = float(np.mean(arr))
         std = float(np.std(arr, ddof=1))
-        ann_factor = math.sqrt(self._periods_per_year)
+        ann_factor = math.sqrt(effective_ppy)
         sharpe = (mean / std) * ann_factor if std > 1e-12 else 0.0
 
         skew, excess_kurt = self._compute_moments(arr, mean, std)
@@ -69,6 +78,7 @@ class ReturnSeriesInference:
             lag1_autocorrelation=round(lag1_rho, 4),
             effective_sample_size=round(eff_n, 2),
             raw_sample_size=n,
+            periods_per_year=round(effective_ppy, 2),
             sharpe_ci=sharpe_ci,
             mean_return_ci=mean_ci,
             max_drawdown_pct=round(max_dd_pct, 4),

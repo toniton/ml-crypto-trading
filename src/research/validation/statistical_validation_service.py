@@ -43,13 +43,14 @@ class StatisticalValidationService:
             seed=seed,
         )
 
-    def validate(
+    def validate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         ticker_symbol: str,
         returns: Sequence[float],
         raw_trials: int = 1,
         trial_return_matrix: Optional[Sequence[Sequence[float]]] = None,
         source_run_id: Optional[str] = None,
+        periods_per_year: Optional[float] = None,
     ) -> StatisticalValidationReport:
         """Run full statistical validation (inference, DSR, PBO, placebos) on a return series."""
         finite_arr = np.asarray(returns, dtype=np.float64)
@@ -69,18 +70,22 @@ class StatisticalValidationService:
                 ],
             )
 
-        inference = self._inference.evaluate(finite_arr)
+        inference = self._inference.evaluate(
+            finite_arr,
+            periods_per_year=periods_per_year,
+        )
         dsr = self._dsr.calculate(
             inference=inference,
             raw_trials=raw_trials,
             trial_return_matrix=trial_return_matrix,
+            periods_per_year=periods_per_year,
         )
         pbo = (
             self._pbo.calculate(trial_return_matrix)
             if trial_return_matrix is not None
             else PboResult(available=False, note="Multi-trial return matrix not provided.")
         )
-        placebo = self._placebo.run(returns)
+        placebo = self._placebo.run(returns, periods_per_year=periods_per_year)
 
         outstanding = self._collect_outstanding_requirements(inference, dsr, pbo, placebo)
         assessment = self._build_assessment(inference, dsr, pbo, placebo, outstanding)

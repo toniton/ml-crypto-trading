@@ -22,6 +22,7 @@ class ReturnInferenceResult(BaseModel):
     lag1_autocorrelation: float
     effective_sample_size: float
     raw_sample_size: int
+    periods_per_year: float = 252.0
     sharpe_ci: ConfidenceIntervalDTO
     mean_return_ci: ConfidenceIntervalDTO
     max_drawdown_pct: float
