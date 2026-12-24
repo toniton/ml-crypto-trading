@@ -288,20 +288,21 @@ class VCSService(ApplicationLoggingMixin):
 
         return changes
 
-    def commit(
+    def commit(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             content: Union[BaseModel, Dict[str, Any]],
             author: str,
             message: str,
             ref: str = "HEAD",
             metadata: Optional[Dict[str, Any]] = None,
+            timestamp: Optional[datetime] = None,
     ) -> Commit:
         if metadata is None:
             metadata = {}
 
         canonical_dict = Serializer.to_canonical_dict(content)
         blob_hash = Hashing.compute_blob_hash(canonical_dict)
-        now = datetime.now(timezone.utc)
+        now = timestamp if timestamp is not None else datetime.now(timezone.utc)
 
         with self._db_manager.get_unit_of_work() as uow:
             ref_repo = uow.get_repository(PostgresRefRepository)
@@ -330,7 +331,8 @@ class VCSService(ApplicationLoggingMixin):
                 metadata=metadata,
                 timestamp=now,
             )
-            commit_obj = Commit(
+            existing_commit = commit_repo.get_by_hash(commit_hash)
+            commit_obj = existing_commit or Commit(
                 hash=commit_hash,
                 blob_hash=blob_hash,
                 parent_hash=parent_hash,
@@ -339,7 +341,8 @@ class VCSService(ApplicationLoggingMixin):
                 metadata=metadata,
                 created_at=now,
             )
-            commit_repo.save_commit(commit_obj)
+            if existing_commit is None:
+                commit_repo.save_commit(commit_obj)
 
             # 3. Move reference pointer (and sync aliases if HEAD/main)
             ref_repo.set_reference(ref, commit_hash)

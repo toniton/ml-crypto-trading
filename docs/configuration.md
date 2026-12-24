@@ -76,6 +76,28 @@ Stored secrets (`api_key`, `secret_key`) are encrypted with `CredentialCipher` (
     ```
   - **Key rotation readiness**: Ciphertext values are tagged with `enc:v1:`, allowing seamless future `MultiFernet` rotation if a previous-key list is introduced.
 
+#### Demo Account Seeding Secrets (GCP Secret Manager & AWS SSM)
+
+When `--seed-demo-data=true` is enabled (requires `--simulated=true`), `DemoDataSeeder` resolves Gemini and exchange credentials via `CloudSecretResolver` (supporting `SECRET_PROVIDER=gcp|aws_ssm|env|auto`) and persists encrypted exchange credentials plus an active Gemini model with a protective token budget on every boot:
+
+- **GCP Secret Manager** (requires `GCP_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` and ADC credentials via Cloud Run service account or `gcloud auth application-default login`):
+  ```bash
+  SAFE_TENANT=$(echo "${TENANT_USER_ID:-default}" | tr -c 'a-zA-Z0-9_-' '-')
+  # Gemini API key
+  printf '%s' "${GEMINI_API_KEY}" | \
+    gcloud secrets create "mct-tenant-${SAFE_TENANT}-gemini-api-key" --data-file=- --replication-policy=automatic
+  # Exchange JSON bundle (preferred)
+  printf '{"api_key":"%s","secret_key":"%s"}' "${CRYPTO_API_KEY}" "${CRYPTO_SECRET_KEY}" | \
+    gcloud secrets create "mct-tenant-${SAFE_TENANT}-exchange-crypto-dot-com" --data-file=- --replication-policy=automatic
+  ```
+- **AWS SSM Parameter Store** (requires `boto3` and `AWS_REGION`):
+  ```bash
+  aws ssm put-parameter --name "/mct/tenants/${TENANT_USER_ID:-default}/gemini_api_key" --type SecureString --value "${GEMINI_API_KEY}"
+  aws ssm put-parameter --name "/mct/tenants/${TENANT_USER_ID:-default}/exchanges/crypto-dot-com" --type SecureString \
+    --value '{"api_key":"...","secret_key":"..."}'
+  ```
+- **Optional overrides**: Set `DEMO_GEMINI_API_KEY_SECRET` (supports `gcp-sm://`, `aws-ssm://`, or `env://` URIs), `DEMO_LLM_MODEL_ID` (default `gemini-3-flash`), `DEMO_LLM_DAILY_COST_LIMIT` (default `2.00`), and `DEMO_LLM_MONTHLY_COST_LIMIT` (default `25.00`).
+
 ### Backtest Configuration
 
 These properties control historical simulation and market friction modeling:
