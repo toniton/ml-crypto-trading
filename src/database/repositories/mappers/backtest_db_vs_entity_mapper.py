@@ -11,9 +11,10 @@ from api.interfaces.backtest_request import (
     BacktestRequest,
     ExecutionConfiguration,
 )
+from api.interfaces.market_data import MarketData
 from api.interfaces.trade import Trade
 from src.backtest.domain.metrics import BacktestMetrics
-from src.backtest.domain.result import BacktestResult
+from src.backtest.domain.result import BacktestResult, PortfolioSnapshot
 from src.backtest.domain.session import BacktestSession
 from src.core.interfaces.execution_status import ExecutionStatus
 from src.database.dao.backtest_result_dao import BacktestResultDao
@@ -25,6 +26,113 @@ from src.trading.analytics.trade_attribution_service import (
 
 
 class BacktestDBVSEntityMapper:
+    MAX_PERSISTED_SERIES_POINTS = 2000
+
+    @staticmethod
+    def _downsample_indices(total: int, max_points: int) -> list[int]:
+        if total <= max_points:
+            return list(range(total))
+        step = (total - 1) / float(max_points - 1)
+        indices = sorted({int(round(i * step)) for i in range(max_points)})
+        if indices[0] != 0:
+            indices.insert(0, 0)
+        if indices[-1] != total - 1:
+            indices.append(total - 1)
+        return indices
+
+    @classmethod
+    def _serialize_snapshots(
+        cls, snapshots: list[PortfolioSnapshot]
+    ) -> list[dict[str, Any]]:
+        if not snapshots:
+            return []
+        indices = cls._downsample_indices(
+            len(snapshots), cls.MAX_PERSISTED_SERIES_POINTS
+        )
+        return [
+            {
+                "timestamp": snapshots[idx].timestamp,
+                "cash": str(snapshots[idx].cash),
+                "positions": {
+                    k: str(v) for k, v in snapshots[idx].positions.items()
+                },
+                "equity": str(snapshots[idx].equity),
+            }
+            for idx in indices
+        ]
+
+    @staticmethod
+    def _deserialize_snapshots(raw_items: Any) -> list[PortfolioSnapshot]:
+        if not isinstance(raw_items, list):
+            return []
+        snapshots: list[PortfolioSnapshot] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            raw_positions = item.get("positions")
+            positions = (
+                {str(k): Decimal(str(v)) for k, v in raw_positions.items()}
+                if isinstance(raw_positions, dict)
+                else {}
+            )
+            snapshots.append(
+                PortfolioSnapshot(
+                    timestamp=int(item["timestamp"]),
+                    cash=Decimal(str(item["cash"])),
+                    positions=positions,
+                    equity=Decimal(str(item["equity"])),
+                )
+            )
+        return snapshots
+
+    @classmethod
+    def _serialize_market_series(
+        cls, market_series: list[MarketData]
+    ) -> list[dict[str, Any]]:
+        if not market_series:
+            return []
+        indices = cls._downsample_indices(
+            len(market_series), cls.MAX_PERSISTED_SERIES_POINTS
+        )
+        serialized: list[dict[str, Any]] = []
+        for idx in indices:
+            bar = market_series[idx]
+            entry: dict[str, Any] = {
+                "timestamp": float(bar.timestamp),
+                "volume": str(bar.volume),
+                "high_price": str(bar.high_price),
+                "low_price": str(bar.low_price),
+                "close_price": str(bar.close_price),
+            }
+            if bar.bid_price is not None:
+                entry["bid_price"] = str(bar.bid_price)
+            if bar.ask_price is not None:
+                entry["ask_price"] = str(bar.ask_price)
+            serialized.append(entry)
+        return serialized
+
+    @staticmethod
+    def _deserialize_market_series(raw_items: Any) -> list[MarketData]:
+        if not isinstance(raw_items, list):
+            return []
+        bars: list[MarketData] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            bid = item.get("bid_price")
+            ask = item.get("ask_price")
+            bars.append(
+                MarketData(
+                    volume=Decimal(str(item["volume"])),
+                    high_price=Decimal(str(item["high_price"])),
+                    low_price=Decimal(str(item["low_price"])),
+                    close_price=Decimal(str(item["close_price"])),
+                    timestamp=float(item["timestamp"]),
+                    bid_price=Decimal(str(bid)) if bid is not None else None,
+                    ask_price=Decimal(str(ask)) if ask is not None else None,
+                )
+            )
+        return bars
 
     @staticmethod
     def session_to_dao(session: BacktestSession) -> BacktestSessionDao:
@@ -285,6 +393,12 @@ class BacktestDBVSEntityMapper:
             "execution": execution_dict,
             "metrics": metrics_dict,
             "trades": [BacktestDBVSEntityMapper.serialize_trade(t) for t in result.trades],
+            "portfolio_snapshots": BacktestDBVSEntityMapper._serialize_snapshots(
+                result.portfolio_snapshots
+            ),
+            "market_series": BacktestDBVSEntityMapper._serialize_market_series(
+                result.market_series
+            ),
         }
 
         return BacktestResultDao(
@@ -312,6 +426,12 @@ class BacktestDBVSEntityMapper:
             for item in raw_trades
             if isinstance(item, dict)
         ]
+        snapshots = BacktestDBVSEntityMapper._deserialize_snapshots(
+            data.get("portfolio_snapshots")
+        )
+        market_series = BacktestDBVSEntityMapper._deserialize_market_series(
+            data.get("market_series")
+        )
 
         return BacktestResult(
             session_id=dao.session_id,
@@ -320,5 +440,7 @@ class BacktestDBVSEntityMapper:
             final_balance=final_balance,
             final_equity=final_equity,
             execution=exec_cfg,
+            portfolio_snapshots=snapshots,
+            market_series=market_series,
             trades=trades,
         )

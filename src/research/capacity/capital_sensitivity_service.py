@@ -37,6 +37,7 @@ class CapitalSensitivityService:
         avg_volatility: float = 0.015,
         capital_tiers: Sequence[float] = DEFAULT_CAPITAL_TIERS,
         periods_per_year: Optional[float] = None,
+        liquidity_source_note: Optional[str] = None,
     ) -> CapitalCapacityReport:
         """Estimate capacity-adjusted performance across capital sizes."""
         if not trades:
@@ -132,6 +133,8 @@ class CapitalSensitivityService:
             f"Modeled against average bar notional volume ${bar_vol:,.0f} "
             f"(max {self._impact_model.max_participation_rate * 100:.1f}% participation per fill)."
         ]
+        if liquidity_source_note:
+            notes.append(liquidity_source_note)
         if max_practical is None:
             notes.append("Strategy did not meet target Sharpe floor at any tested capital tier.")
 
