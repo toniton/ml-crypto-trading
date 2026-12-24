@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 
 import numpy as np
@@ -41,6 +42,17 @@ from src.vcs.application.service import VCSService
 from src.vcs.domain.exceptions import VcsError
 
 
+@dataclass(frozen=True)
+class LoadedBacktestEvidence:
+    """Resolved primary candidate result and aligned multi-trial matrix."""
+
+    primary_result: Optional[BacktestResult]
+    selected_candidate_id: Optional[str]
+    trial_matrix: Optional[list[list[float]]]
+    raw_trials: int
+    validated_commit: Optional[str]
+
+
 class ResearchReportService(ApplicationLoggingMixin):
     """Builds unified StrategyResearchReport combining validation, robustness, capacity, and drift."""
 
@@ -69,14 +81,19 @@ class ResearchReportService(ApplicationLoggingMixin):
         experiment_id: Optional[str] = None,
         commit_hash: Optional[str] = None,
         capital_tiers: Optional[Sequence[float]] = None,
+        candidate_id: Optional[str] = None,
     ) -> StrategyResearchReport:
         """Build a full StrategyResearchReport for the given asset symbol."""
         requested_commit = commit_hash.strip() if commit_hash else None
-        primary_result, trial_matrix, raw_trials, validated_commit = self._load_backtest_evidence(
+        requested_candidate = candidate_id.strip() if candidate_id else None
+        evidence = self._load_backtest_evidence(
             ticker_symbol,
             experiment_id,
             commit_hash=requested_commit,
+            candidate_id=requested_candidate,
         )
+        primary_result = evidence.primary_result
+        validated_commit = evidence.validated_commit
         running_commit = (
             validated_commit
             if requested_commit and validated_commit
@@ -85,10 +102,17 @@ class ResearchReportService(ApplicationLoggingMixin):
         live_trades = self._load_live_trades(ticker_symbol)
 
         if primary_result is None:
+            reason = (
+                f"Candidate '{requested_candidate}' not found in completed backtest "
+                f"results for {ticker_symbol}."
+                if requested_candidate
+                else f"No completed backtest results found for {ticker_symbol}."
+            )
             empty_validation = StatisticalValidationReport(
                 ticker_symbol=ticker_symbol,
+                selected_candidate_id=requested_candidate,
                 status="UNAVAILABLE",
-                assessment=f"No completed backtest results found for {ticker_symbol}.",
+                assessment=reason,
                 outstanding_requirements=[
                     f"Run a backtest or experiment for {ticker_symbol} to generate statistical validation."
                 ],
@@ -113,12 +137,13 @@ class ResearchReportService(ApplicationLoggingMixin):
         validation = self._validation.validate(
             ticker_symbol=ticker_symbol,
             returns=extracted.strategy_returns,
-            raw_trials=raw_trials,
-            trial_return_matrix=trial_matrix,
+            raw_trials=evidence.raw_trials,
+            trial_return_matrix=evidence.trial_matrix,
             source_run_id=primary_result.session_id,
             periods_per_year=series_periods_per_year,
             market_returns=extracted.market_returns,
             positions=extracted.positions,
+            selected_candidate_id=evidence.selected_candidate_id,
         )
         initial_balance = float(primary_result.initial_balance)
         robustness = self._robustness.analyze(
@@ -182,7 +207,8 @@ class ResearchReportService(ApplicationLoggingMixin):
         avg_volatility: Optional[float] = None,
     ) -> CapitalCapacityReport:
         """Run a custom capital-sensitivity ladder against the latest completed backtest."""
-        primary_result, _, _, _ = self._load_backtest_evidence(ticker_symbol, None)
+        evidence = self._load_backtest_evidence(ticker_symbol, None)
+        primary_result = evidence.primary_result
         if primary_result is None:
             return CapitalCapacityReport(
                 ticker_symbol=ticker_symbol,
@@ -247,15 +273,17 @@ class ResearchReportService(ApplicationLoggingMixin):
         ticker_symbol: str,
         experiment_id: Optional[str],
         commit_hash: Optional[str] = None,
-    ) -> tuple[Optional[BacktestResult], Optional[list[list[float]]], int, Optional[str]]:
+        candidate_id: Optional[str] = None,
+    ) -> LoadedBacktestEvidence:
         strict_commit = commit_hash.strip() if commit_hash else None
         with self._db_manager.get_unit_of_work() as uow:
             bt_repo = uow.get_repository(PostgresBacktestRepository)
             exp_repo = uow.get_repository(PostgresExperimentRepository)
 
-            candidate_results: list[BacktestResult] = []
+            candidates: list[tuple[Optional[str], BacktestResult]] = []
             raw_trials = 1
             validated_commit: Optional[str] = None
+            exp_report: dict[str, object] = {}
 
             exp = None
             if experiment_id:
@@ -277,6 +305,9 @@ class ResearchReportService(ApplicationLoggingMixin):
                 and self._commit_matches(exp.get("base_commit_hash"), strict_commit)
             ):
                 validated_commit = exp.get("base_commit_hash")
+                raw_report = exp.get("report")
+                if isinstance(raw_report, dict):
+                    exp_report = raw_report
                 bindings = exp.get("run_bindings") or []
                 raw_trials = max(1, len(bindings))
                 for binding in bindings:
@@ -284,9 +315,11 @@ class ResearchReportService(ApplicationLoggingMixin):
                     if sid:
                         res = bt_repo.get_result(sid)
                         if res is not None and self._tickers_match(res.ticker_symbol, ticker_symbol):
-                            candidate_results.append(res)
+                            raw_cid = binding.get("candidate_id")
+                            cid = str(raw_cid) if raw_cid else None
+                            candidates.append((cid, res))
 
-            if not candidate_results and not experiment_id:
+            if not candidates and not experiment_id and not candidate_id:
                 sessions = bt_repo.list_sessions(limit=self.SESSION_SCAN_LIMIT)
                 for session in sessions:
                     if (
@@ -296,16 +329,101 @@ class ResearchReportService(ApplicationLoggingMixin):
                     ):
                         res = bt_repo.get_result(session.id)
                         if res is not None:
-                            candidate_results.append(res)
+                            candidates.append((None, res))
                             validated_commit = session.commit_hash or validated_commit
                             break
 
-        if not candidate_results:
-            return None, None, 1, validated_commit
+        if not candidates:
+            return LoadedBacktestEvidence(
+                primary_result=None,
+                selected_candidate_id=candidate_id,
+                trial_matrix=None,
+                raw_trials=1,
+                validated_commit=validated_commit,
+            )
 
-        primary = candidate_results[0]
-        trial_matrix = self._build_trial_matrix(candidate_results)
-        return primary, trial_matrix, max(raw_trials, len(candidate_results)), validated_commit
+        selected_cid, primary = self._select_primary_candidate(
+            candidates=candidates,
+            exp_report=exp_report,
+            requested_candidate_id=candidate_id,
+        )
+        if primary is None:
+            return LoadedBacktestEvidence(
+                primary_result=None,
+                selected_candidate_id=selected_cid,
+                trial_matrix=None,
+                raw_trials=max(raw_trials, len(candidates)),
+                validated_commit=validated_commit,
+            )
+
+        trial_matrix = self._build_trial_matrix([res for _, res in candidates])
+        return LoadedBacktestEvidence(
+            primary_result=primary,
+            selected_candidate_id=selected_cid,
+            trial_matrix=trial_matrix,
+            raw_trials=max(raw_trials, len(candidates)),
+            validated_commit=validated_commit,
+        )
+
+    @classmethod
+    def _select_primary_candidate(
+        cls,
+        candidates: list[tuple[Optional[str], BacktestResult]],
+        exp_report: dict[str, object],
+        requested_candidate_id: Optional[str] = None,
+    ) -> tuple[Optional[str], Optional[BacktestResult]]:
+        if requested_candidate_id:
+            for cid, res in candidates:
+                if cid == requested_candidate_id:
+                    return cid, res
+            return requested_candidate_id, None
+
+        with_trades = [item for item in candidates if item[1].trades]
+        if not with_trades:
+            current = next(
+                (item for item in candidates if item[0] == "cand_current"),
+                candidates[0],
+            )
+            return current
+
+        report_candidates = exp_report.get("candidates")
+        cand_map = report_candidates if isinstance(report_candidates, dict) else {}
+
+        def _score(item: tuple[Optional[str], BacktestResult]) -> tuple[int, float, int, int]:
+            cid, res = item
+            wf_oos = cls._extract_candidate_wf_oos(cand_map, cid)
+            init_bal = float(res.initial_balance)
+            net_ret = (
+                ((float(res.final_equity) - init_bal) / init_bal) * 100.0
+                if init_bal > 1e-9
+                else 0.0
+            )
+            not_random = 0 if (cid and "random_control" in cid) else 1
+            if wf_oos is not None:
+                return (1, wf_oos, len(res.trades), not_random)
+            return (0, net_ret, len(res.trades), not_random)
+
+        return max(with_trades, key=_score)
+
+    @staticmethod
+    def _extract_candidate_wf_oos(
+        cand_map: dict[str, object],
+        candidate_id: Optional[str],
+    ) -> Optional[float]:
+        if not candidate_id:
+            return None
+        entry = cand_map.get(candidate_id)
+        if not isinstance(entry, dict):
+            return None
+        wf = entry.get("walk_forward")
+        if not isinstance(wf, dict):
+            return None
+        raw = wf.get("aggregate_oos_return_pct")
+        if raw is None:
+            raw = wf.get("out_of_sample_return_pct")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return float(raw)
+        return None
 
     @staticmethod
     def _commit_matches(candidate: Optional[str], target: Optional[str]) -> bool:
@@ -363,11 +481,59 @@ class ResearchReportService(ApplicationLoggingMixin):
 
     @classmethod
     def _build_trial_matrix(cls, results: list[BacktestResult]) -> Optional[list[list[float]]]:
+        """Build a timestamp-aligned T x N matrix across candidate return series."""
         if len(results) < 2:
             return None
-        series_list = [cls._extract_return_series(r) for r in results]
-        min_len = min(len(s) for s in series_list)
-        if min_len < 8:
+        extracted = [StrategySeriesExtractor.extract(res) for res in results]
+        if all(series.source == "snapshots" for series in extracted):
+            return cls._align_snapshot_series(extracted)
+        return cls._align_bucketed_series(extracted)
+
+    @staticmethod
+    def _align_snapshot_series(extracted: list) -> Optional[list[list[float]]]:
+        maps: list[dict[float, float]] = []
+        common_ts: Optional[set[float]] = None
+        for series in extracted:
+            ts_map = dict(zip(series.timestamps, series.strategy_returns))
+            maps.append(ts_map)
+            keys = set(ts_map.keys())
+            common_ts = keys if common_ts is None else (common_ts & keys)
+        if not common_ts or len(common_ts) < 8:
             return None
-        matrix = np.column_stack([np.asarray(s[:min_len], dtype=np.float64) for s in series_list])
+        ordered_ts = sorted(common_ts)
+        matrix = np.column_stack(
+            [
+                np.asarray([ts_map[ts] for ts in ordered_ts], dtype=np.float64)
+                for ts_map in maps
+            ]
+        )
         return matrix.tolist()
+
+    @staticmethod
+    def _align_bucketed_series(extracted: list) -> Optional[list[list[float]]]:
+        non_empty = [series for series in extracted if series.timestamps]
+        if len(non_empty) < 2:
+            return None
+        starts = [min(series.timestamps) for series in non_empty]
+        ends = [max(series.timestamps) for series in non_empty]
+        overlap_start = max(starts)
+        overlap_end = min(ends)
+        if overlap_end <= overlap_start:
+            return None
+        span_seconds = overlap_end - overlap_start
+        bucket_seconds = 3600.0 if span_seconds < 10.0 * 86_400.0 else 86_400.0
+        first_bucket = int(overlap_start // bucket_seconds)
+        last_bucket = int(overlap_end // bucket_seconds)
+        num_buckets = (last_bucket - first_bucket) + 1
+        if num_buckets < 8:
+            return None
+
+        columns: list[np.ndarray] = []
+        for series in extracted:
+            compounded = np.ones(num_buckets, dtype=np.float64)
+            for ts, ret in zip(series.timestamps, series.strategy_returns):
+                bucket = int(ts // bucket_seconds) - first_bucket
+                if 0 <= bucket < num_buckets:
+                    compounded[bucket] *= max(1e-6, 1.0 + float(ret))
+            columns.append(compounded - 1.0)
+        return np.column_stack(columns).tolist()

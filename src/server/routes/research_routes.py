@@ -28,6 +28,7 @@ def create_research_router() -> APIRouter:
         request: Request,
         experiment_id: Optional[str] = None,
         commit_hash: Optional[str] = None,
+        candidate_id: Optional[str] = None,
     ):
         service: ResearchReportService = request.app.state.research_report_service
         return await asyncio.to_thread(
@@ -35,6 +36,7 @@ def create_research_router() -> APIRouter:
             ticker_symbol=ticker_symbol,
             experiment_id=experiment_id,
             commit_hash=commit_hash,
+            candidate_id=candidate_id,
         )
 
     @router.post("/api/v1/research/capacity/{ticker_symbol}", response_model=CapitalCapacityReport)
