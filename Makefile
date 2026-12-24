@@ -9,7 +9,7 @@ DEFAULT_CONFIG := examples/configurations/trading-config.yaml
 BACKTEST_CONFIG := examples/configurations/backtest-trading-config.yaml
 BACKTEST_SOURCE := examples/coinmarketcap/history
 
-.PHONY: help setup venv install install-interactive install-dev clean db-up db-down db-setup migrate upgrade downgrade format lint test test-agent-20q test-agent-50q test-50q test-agent-adversarial benchmark-agent benchmark-agent-live benchmark-50q benchmark-50q-live benchmark-50q-live-http run-simulated run-backtest run-live run-headless start
+.PHONY: help setup venv install install-interactive install-dev clean db-up db-down db-setup migrate upgrade downgrade format lint test test-agent-20q test-agent-50q test-50q test-agent-adversarial benchmark-agent benchmark-agent-live benchmark-50q benchmark-50q-live benchmark-50q-live-http seed-demo run-simulated run-backtest run-live run-headless start
 
 help:
 	@echo "Available commands:"
@@ -36,6 +36,7 @@ help:
 	@echo "  make benchmark-50q  - Run Rio 50-Question deterministic benchmark and generate reports"
 	@echo "  make benchmark-50q-live - Run Rio 50-Question live LLM evaluation across categories"
 	@echo "  make benchmark-50q-live-http - Run Rio 50-Question live HTTP evaluation against running API server"
+	@echo "  make seed-demo      - Seed deterministic demo config, exchanges, Gemini, and research data"
 	@echo "  make run-simulated  - Run bot in paper trading / simulated mode"
 	@echo "  make run-backtest   - Run bot in backtesting mode"
 	@echo "  make run-live       - Run bot in live trading mode (with API server)"
@@ -120,6 +121,9 @@ benchmark-50q-live:
 
 benchmark-50q-live-http:
 	export PYTHONPATH=. && $(PYTHON) ./scripts/benchmark_rio_50q.py --mode live-http --target http://127.0.0.1:8000/api/v1/chat --archive $(ARGS)
+
+seed-demo:
+	$(PYTHON) ./scripts/seed_demo_data.py $(ARGS)
 
 run-simulated:
 	$(PYTHON) ./main.py --assets-conf=$(DEFAULT_CONFIG) --simulated=true

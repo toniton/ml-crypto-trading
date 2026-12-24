@@ -76,9 +76,12 @@ from src.recorder.market_data_backfill_service import MarketDataBackfillService
 from src.recorder.market_data_recorder import MarketDataRecorder
 from src.recorder.market_data_snapshot_persistence import MarketDataSnapshotPersistence
 from src.recorder.market_data_store import MarketDataStore
+from src.security.credential_cipher import CredentialCipher
+from src.security.secret_resolver import CloudSecretResolver
 from src.server.server import ApiServer
 from src.server.services.conversation_service import ConversationService
 from src.server.services.dataset_service import DatasetService
+from src.server.services.demo_data_seeder import DemoDataSeeder
 from src.server.timeline_projector import TimelineProjector
 from src.trading.activity import AssetActivityTracker
 from src.trading.live_trading_scheduler import LiveTradingScheduler
@@ -283,12 +286,49 @@ class Application(ApplicationLoggingMixin):
         self._vcs_ref = "HEAD"
         self._vcs = VCSService(db_manager)
 
+        if self._application_config.simulated and self._application_config.seed_demo_data:
+            self._seed_demo_data(db_manager)
+
         active_config = self._resolve_active_config()
         self._assets = active_config.assets
         self._dynamic_quantity = active_config.dynamic_quantity
         self._trading_config = active_config
 
         self._startup_live(db_manager)
+
+    def _seed_demo_data(self, db_manager: DatabaseManager) -> None:
+        if self._vcs is None:
+            return
+        try:
+            enc_key = self._environment_config.credential_encryption_key
+            cipher = CredentialCipher(
+                enc_key.get_secret_value() if enc_key is not None else None
+            )
+            resolver = CloudSecretResolver(
+                secret_provider=self._application_config.secret_provider,
+                tenant_user_id=self._environment_config.tenant_user_id,
+                gcp_project_id=self._application_config.gcp_project_id,
+            )
+            summary = DemoDataSeeder(
+                db_manager=db_manager,
+                vcs_service=self._vcs,
+                secret_resolver=resolver,
+                llm_config=self._llm_config,
+                credential_cipher=cipher,
+                gemini_model_id=self._application_config.demo_llm_model_id,
+            ).seed_if_needed()
+            self.app_logger.info(
+                "Demo seed complete (version=%s, seeded=%s, skipped=%s, "
+                "exchanges=%s, llm=%s, llm_source=%s).",
+                summary.seed_version,
+                summary.seeded_assets,
+                summary.skipped_assets,
+                summary.configured_exchanges,
+                summary.active_llm_model_id,
+                summary.llm_credential_source,
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            self.app_logger.warning("Demo seed skipped due to error: %s", exc)
 
     def _resolve_active_config(self) -> TradingConfig:
         self._ensure_config_store_seeded(self._seed_trading_config)
