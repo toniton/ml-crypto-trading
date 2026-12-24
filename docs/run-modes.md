@@ -32,6 +32,10 @@ Simulated mode connects to real exchange WebSockets and public market data endpo
 # Via Make
 make run-simulated
 
+# Optionally seed deterministic demo research & scorecard data (BTC_USD and SOL_USD)
+make seed-demo
+python main.py --assets-conf=trading-config.yaml --simulated=true --seed-demo-data=true
+
 # Direct Python CLI
 python main.py --assets-conf=trading-config.yaml --simulated=true
 
@@ -159,6 +163,7 @@ docker run --env-file .env -p 8000:8000 -v $PWD:/workspace toniton/ml-crypto-tra
 | :--- | :--- | :--- | :--- |
 | `--assets-conf` | `string` | `trading-config.yaml` | Path to asset and strategy YAML configuration file |
 | `--simulated` | `boolean` | `false` | Enable paper trading mode with in-memory order execution |
+| `--seed-demo-data` | `boolean` | `false` | Idempotently seed demo research/scorecard data (requires `--simulated=true`) |
 | `--backtest-mode` | `boolean` | `false` | Enable historical simulation replay mode |
 | `--backtest-source` | `string` | `""` | Path to historical CSV file, directory, or recorded audit log |
 | `--backtest-latency-ms` | `float` | `0.0` | Simulated order fill latency delay in milliseconds |

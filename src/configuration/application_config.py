@@ -14,6 +14,14 @@ class ApplicationConfig(BaseSettings):
     trading_config_filepath: str = Field(alias="assets-conf")
     historical_data_dir_path: Optional[str] = Field(default=None, alias="backtest-source")
     simulated: bool = Field(default=False, alias="simulated")
+    seed_demo_data: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "seed_demo_data",
+            "seed-demo-data",
+            "SEED_DEMO_DATA",
+        ),
+    )
     headless: bool = Field(default=False, alias="headless")
     backtest_latency_ms: float = Field(default=500.0, alias="backtest-latency-ms")
     backtest_slippage_ticks: int = Field(default=2, alias="backtest-slippage-ticks")
@@ -45,6 +53,9 @@ class ApplicationConfig(BaseSettings):
     def validate_modes(self) -> ApplicationConfig:
         if self.simulated and self.backtest_mode:
             raise ValueError('Cannot enable both simulated and backtest-mode at the same time')
+
+        if self.seed_demo_data and not self.simulated:
+            raise ValueError('seed-demo-data can only be enabled when simulated=true')
 
         if self.backtest_mode and not self.historical_data_dir_path:
             raise ValueError('backtest-source is required when backtest-mode is enabled')
