@@ -26,6 +26,7 @@ from src.database.repositories.providers.postgres_trade_repository import (
 )
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.research.capacity.capital_sensitivity_service import CapitalSensitivityService
+from src.research.capacity.market_liquidity_estimator import MarketLiquidityEstimator
 from src.research.robustness.robustness_analyzer import RobustnessAnalyzer
 from src.research.validation.return_frequency_estimator import (
     ReturnFrequencyEstimator,
@@ -123,12 +124,19 @@ class ResearchReportService(ApplicationLoggingMixin):
             initial_balance=initial_balance,
             periods_per_year=trade_periods_per_year,
         )
+        liquidity = MarketLiquidityEstimator.estimate(
+            primary_result.market_series,
+            default_volume=CapitalSensitivityService.DEFAULT_BAR_NOTIONAL_VOLUME,
+        )
         capacity = self._capacity.evaluate(
             ticker_symbol=ticker_symbol,
             trades=primary_result.trades,
             base_initial_balance=initial_balance,
+            avg_bar_notional_volume=liquidity.avg_bar_notional_volume,
+            avg_volatility=liquidity.avg_volatility,
             capital_tiers=capital_tiers or CapitalSensitivityService.DEFAULT_CAPITAL_TIERS,
             periods_per_year=trade_periods_per_year,
+            liquidity_source_note=liquidity.to_note(),
         )
         drift_report = self._detect_drift_report(ticker_symbol, running_commit)
         drift_classification: Optional[ClassifiedDriftReport] = None
@@ -168,8 +176,8 @@ class ResearchReportService(ApplicationLoggingMixin):
         self,
         ticker_symbol: str,
         capital_tiers: Optional[Sequence[float]] = None,
-        avg_bar_notional_volume: float = CapitalSensitivityService.DEFAULT_BAR_NOTIONAL_VOLUME,
-        avg_volatility: float = 0.015,
+        avg_bar_notional_volume: Optional[float] = None,
+        avg_volatility: Optional[float] = None,
     ) -> CapitalCapacityReport:
         """Run a custom capital-sensitivity ladder against the latest completed backtest."""
         primary_result, _, _, _ = self._load_backtest_evidence(ticker_symbol, None)
@@ -178,6 +186,25 @@ class ResearchReportService(ApplicationLoggingMixin):
                 ticker_symbol=ticker_symbol,
                 notes=[f"No completed backtest found for {ticker_symbol}."],
             )
+        liquidity = MarketLiquidityEstimator.estimate(
+            primary_result.market_series,
+            default_volume=CapitalSensitivityService.DEFAULT_BAR_NOTIONAL_VOLUME,
+        )
+        effective_volume = (
+            float(avg_bar_notional_volume)
+            if avg_bar_notional_volume is not None
+            else liquidity.avg_bar_notional_volume
+        )
+        effective_volatility = (
+            float(avg_volatility)
+            if avg_volatility is not None
+            else liquidity.avg_volatility
+        )
+        source_note = (
+            "Caller supplied explicit bar volume and volatility overrides."
+            if avg_bar_notional_volume is not None and avg_volatility is not None
+            else liquidity.to_note()
+        )
         trade_periods_per_year = ReturnFrequencyEstimator.estimate_from_trades(
             primary_result.trades
         )
@@ -185,10 +212,11 @@ class ResearchReportService(ApplicationLoggingMixin):
             ticker_symbol=ticker_symbol,
             trades=primary_result.trades,
             base_initial_balance=float(primary_result.initial_balance),
-            avg_bar_notional_volume=avg_bar_notional_volume,
-            avg_volatility=avg_volatility,
+            avg_bar_notional_volume=effective_volume,
+            avg_volatility=effective_volatility,
             capital_tiers=capital_tiers or CapitalSensitivityService.DEFAULT_CAPITAL_TIERS,
             periods_per_year=trade_periods_per_year,
+            liquidity_source_note=source_note,
         )
 
     def _resolve_running_commit(self) -> Optional[str]:

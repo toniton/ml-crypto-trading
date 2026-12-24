@@ -15,11 +15,8 @@ class CapitalCapacityRequest(BaseModel):
     capital_tiers: list[float] = Field(
         default_factory=lambda: list(CapitalSensitivityService.DEFAULT_CAPITAL_TIERS)
     )
-    avg_bar_notional_volume: float = Field(
-        default=CapitalSensitivityService.DEFAULT_BAR_NOTIONAL_VOLUME,
-        gt=0,
-    )
-    avg_volatility: float = Field(default=0.015, gt=0)
+    avg_bar_notional_volume: Optional[float] = Field(default=None, gt=0)
+    avg_volatility: Optional[float] = Field(default=None, gt=0)
 
 
 def create_research_router() -> APIRouter:
