@@ -7,6 +7,13 @@ from src.research.governance.models import (
     CampaignTrialSummary,
     ExperimentBudget,
 )
+from src.research.governance.oos_holdout import (
+    HoldoutPartitioner,
+    HoldoutPolicy,
+    OosAccessRecord,
+    OosAuditRegistry,
+    OosHoldoutViolationError,
+)
 from src.research.governance.trial_ledger import CampaignTrialLedger
 
 __all__ = [
@@ -16,4 +23,9 @@ __all__ = [
     "ExperimentBudget",
     "ExperimentBudgetEnforcer",
     "ExperimentBudgetExceededError",
+    "HoldoutPartitioner",
+    "HoldoutPolicy",
+    "OosAccessRecord",
+    "OosAuditRegistry",
+    "OosHoldoutViolationError",
 ]

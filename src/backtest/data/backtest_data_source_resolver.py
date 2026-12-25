@@ -10,16 +10,82 @@ from api.interfaces.backtest_request import (
     BacktestDataSourceRequest,
     BacktestDataSourceType,
     BacktestRequest,
+    DatasetPartitionMode,
 )
 from src.backtest.data.backtest_data_set import BacktestDataSet
 from src.backtest.data.csv_backtest_data_source import CsvBacktestDataSource
 from src.backtest.data.recorded_market_data_source import RecordedMarketDataSource
 from src.core.interfaces.data_source import DataSource
 from src.recorder.market_data_store import MarketDataStore
+from src.research.governance.oos_holdout import (
+    HoldoutPartitioner,
+    HoldoutPolicy,
+    OosAuditRegistry,
+    OosHoldoutViolationError,
+)
 from src.server.services.dataset_service import DatasetService
 from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityGuard
 
 MAX_PINNED_SNAPSHOTS = 64
+
+
+class HoldoutGuardedDataSource(DataSource[BacktestRequest, BacktestDataSet]):
+    """Enforces blinded dev splits and audited one-shot locked OOS unlocks."""
+
+    def __init__(
+            self,
+            inner: DataSource[BacktestRequest, BacktestDataSet],
+            oos_audit_registry: Optional[OosAuditRegistry] = None,
+            default_policy: Optional[HoldoutPolicy] = None,
+    ) -> None:
+        self._inner = inner
+        self._oos_audit_registry = oos_audit_registry
+        self._default_policy = default_policy or HoldoutPolicy()
+
+    @property
+    def inner(self) -> DataSource[BacktestRequest, BacktestDataSet]:
+        return self._inner
+
+    def load(self, request: BacktestRequest) -> BacktestDataSet:
+        dataset = self._inner.load(request)
+        if request.partition_mode == DatasetPartitionMode.FULL:
+            return dataset
+
+        policy = HoldoutPolicy(
+            holdout_fraction=request.holdout_fraction,
+            min_dev_points=self._default_policy.min_dev_points,
+            min_oos_points=self._default_policy.min_oos_points,
+            max_oos_unlocks_per_campaign=self._default_policy.max_oos_unlocks_per_campaign,
+            block_tuning_after_oos_access=self._default_policy.block_tuning_after_oos_access,
+        )
+        dev_dataset, oos_dataset = HoldoutPartitioner.split(dataset, policy)
+
+        if request.partition_mode == DatasetPartitionMode.DEVELOPMENT_ONLY:
+            return dev_dataset
+
+        if not request.oos_campaign_id or not request.oos_campaign_id.strip():
+            raise OosHoldoutViolationError(
+                "oos_campaign_id is required when requesting LOCKED_OOS data."
+            )
+        if not request.oos_commit_hash or not request.oos_commit_hash.strip():
+            raise OosHoldoutViolationError(
+                "oos_commit_hash is required when requesting LOCKED_OOS data."
+            )
+        if self._oos_audit_registry is None:
+            raise OosHoldoutViolationError(
+                "An OosAuditRegistry is required to unlock LOCKED_OOS data."
+            )
+
+        self._oos_audit_registry.record_unlock(
+            ticker_symbol=request.ticker_symbol,
+            campaign_id=request.oos_campaign_id,
+            commit_hash=request.oos_commit_hash,
+            candidate_id=request.oos_candidate_id,
+            actor=request.oos_actor,
+            oos_dataset=oos_dataset,
+            max_unlocks=policy.max_oos_unlocks_per_campaign,
+        )
+        return oos_dataset
 
 
 class BacktestDataSourceResolver:
@@ -28,10 +94,12 @@ class BacktestDataSourceResolver:
             market_data_store: MarketDataStore,
             dataset_service: DatasetService,
             max_snapshots: int = MAX_PINNED_SNAPSHOTS,
+            oos_audit_registry: Optional[OosAuditRegistry] = None,
     ) -> None:
         self._market_data_store = market_data_store
         self._dataset_service = dataset_service
         self._max_snapshots = max(1, max_snapshots)
+        self._oos_audit_registry = oos_audit_registry
         self._snapshots: OrderedDict[str, MarketDataStore] = OrderedDict()
         self._snapshot_lock = Lock()
 
@@ -79,8 +147,11 @@ class BacktestDataSourceResolver:
                 DatasetIntegrityGuard.validate_same_venue(
                     metadata_exchange, request.exchange
                 )
-            return CsvBacktestDataSource(
-                path, exchange=metadata_exchange or request.exchange
+            return HoldoutGuardedDataSource(
+                CsvBacktestDataSource(
+                    path, exchange=metadata_exchange or request.exchange
+                ),
+                oos_audit_registry=self._oos_audit_registry,
             )
 
         if request.source_type == BacktestDataSourceType.MARKET_DATA:
@@ -88,8 +159,14 @@ class BacktestDataSourceResolver:
                 with self._snapshot_lock:
                     pinned_store = self._snapshots.get(request.source_id)
                 if pinned_store is not None:
-                    return RecordedMarketDataSource(pinned_store)
-            return RecordedMarketDataSource(self._market_data_store)
+                    return HoldoutGuardedDataSource(
+                        RecordedMarketDataSource(pinned_store),
+                        oos_audit_registry=self._oos_audit_registry,
+                    )
+            return HoldoutGuardedDataSource(
+                RecordedMarketDataSource(self._market_data_store),
+                oos_audit_registry=self._oos_audit_registry,
+            )
 
         raise ValueError(f"Unsupported data source type: {request.source_type}")
 

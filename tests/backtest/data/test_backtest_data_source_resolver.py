@@ -4,7 +4,10 @@ from api.interfaces.backtest_request import (
     BacktestDataSourceRequest,
     BacktestDataSourceType,
 )
-from src.backtest.data.backtest_data_source_resolver import BacktestDataSourceResolver
+from src.backtest.data.backtest_data_source_resolver import (
+    BacktestDataSourceResolver,
+    HoldoutGuardedDataSource,
+)
 from src.backtest.data.csv_backtest_data_source import CsvBacktestDataSource
 from src.backtest.data.recorded_market_data_source import RecordedMarketDataSource
 from src.recorder.market_data_store import MarketDataStore
@@ -23,7 +26,8 @@ class TestBacktestDataSourceResolver:
             )
         )
 
-        assert isinstance(source, CsvBacktestDataSource)
+        assert isinstance(source, HoldoutGuardedDataSource)
+        assert isinstance(source.inner, CsvBacktestDataSource)
 
     def test_resolves_csv_with_source_id(self, tmp_path):
         store = MarketDataStore()
@@ -39,7 +43,8 @@ class TestBacktestDataSourceResolver:
             )
         )
 
-        assert isinstance(source, CsvBacktestDataSource)
+        assert isinstance(source, HoldoutGuardedDataSource)
+        assert isinstance(source.inner, CsvBacktestDataSource)
 
     def test_csv_without_valid_path_or_source_id_raises(self, tmp_path):
         store = MarketDataStore()
@@ -60,7 +65,8 @@ class TestBacktestDataSourceResolver:
             BacktestDataSourceRequest(source_type=BacktestDataSourceType.MARKET_DATA)
         )
 
-        assert isinstance(source, RecordedMarketDataSource)
+        assert isinstance(source, HoldoutGuardedDataSource)
+        assert isinstance(source.inner, RecordedMarketDataSource)
 
     def test_pinned_market_data_snapshot_survives_live_pruning(self, tmp_path):
         from datetime import datetime, timedelta, timezone
