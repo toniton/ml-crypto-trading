@@ -259,14 +259,47 @@ class TimelineProjector(ApplicationLoggingMixin):
         title = f"Trading Decision: {action} {symbol} ({status})"
 
         if status == "EXECUTED":
-            qty_str = f"qty: {decision.sizing_snapshot.final_quantity}" if decision is not None and decision.sizing_snapshot and decision.sizing_snapshot.final_quantity else ""
-            regime_str = f"regime: {decision.regime_snapshot.regime}" if decision is not None and decision.regime_snapshot else ""
+            final_qty = (
+                decision.sizing_snapshot.final_quantity
+                if decision is not None
+                and decision.sizing_snapshot
+                and decision.sizing_snapshot.final_quantity
+                else ""
+            )
+            regime = (
+                decision.regime_snapshot.regime
+                if decision is not None and decision.regime_snapshot
+                else ""
+            )
+            qty_str = f"qty: {final_qty}" if final_qty else ""
+            regime_str = f"regime: {regime}" if regime else ""
             summary = f"Decision executed: {action} {symbol} ({qty_str}, {regime_str})"
+            summary_key = "events.tradingDecision.summaryExecuted"
+            message_params = {
+                "action": action,
+                "symbol": symbol,
+                "status": status,
+                "quantity": str(final_qty),
+                "regime": str(regime),
+            }
         elif status == "REJECTED":
             reason = decision.rejection_reason if decision is not None else ""
             summary = f"Decision rejected: {action} {symbol} - {reason}"
+            summary_key = "events.tradingDecision.summaryRejected"
+            message_params = {
+                "action": action,
+                "symbol": symbol,
+                "status": status,
+                "reason": str(reason or ""),
+            }
         else:
             summary = f"Decision skipped: {action} {symbol}"
+            summary_key = "events.tradingDecision.summarySkipped"
+            message_params = {
+                "action": action,
+                "symbol": symbol,
+                "status": status,
+            }
 
         return TimelineItem(
             timestamp=datetime.fromtimestamp(decision.timestamp, tz=timezone.utc).isoformat() if decision is not None else datetime.now(timezone.utc).isoformat(),
@@ -274,6 +307,9 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=severity,
             title=title,
             summary=summary,
+            title_key="events.tradingDecision.title",
+            summary_key=summary_key,
+            message_params=message_params,
             correlation_id=decision.decision_id if decision is not None else None,
             causation_id=decision.commit_hash if decision is not None else None,
             actor_type="ENGINE",
@@ -301,6 +337,17 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.from_value(event.severity, Severity.CRITICAL),
             title=f"Reconciliation: {event.discrepancy_type} ({event.asset_or_currency})",
             summary=summary,
+            title_key="events.reconciliation.title",
+            summary_key="events.reconciliation.summary",
+            message_params={
+                "discrepancyType": event.discrepancy_type,
+                "exchange": event.exchange,
+                "asset": event.asset_or_currency,
+                "localValue": str(event.local_value),
+                "exchangeValue": str(event.exchange_value),
+                "difference": f"{event.difference:+}" if event.difference is not None else "",
+                "actionTaken": str(event.action_taken),
+            },
             correlation_id=str(event.correlation_id) if event.correlation_id else None,
             causation_id=str(event.causation_id) if event.causation_id else None,
             actor_type="SYSTEM",
@@ -331,6 +378,15 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.INFO,
             title=f"Consensus Evaluated: {symbol} -> {decision}",
             summary=f"Consensus {decision} (Quorum: {quorum_met}, Buy: {buy_votes}, Sell: {sell_votes})",
+            title_key="events.consensus.title",
+            summary_key="events.consensus.summary",
+            message_params={
+                "symbol": symbol,
+                "decision": decision,
+                "quorumMet": str(quorum_met),
+                "buyVotes": buy_votes,
+                "sellVotes": sell_votes,
+            },
             correlation_id=event.correlation_id,
             causation_id=event.causation_id,
             actor_type=event.actor_type,
@@ -355,6 +411,13 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.WARNING,
             title=f"Trading Starvation Detected: {asset}",
             summary=f"Watchdog detected {anomaly_kind} beyond {threshold:.0f}s threshold",
+            title_key="events.anomaly.title",
+            summary_key="events.anomaly.summary",
+            message_params={
+                "asset": asset,
+                "anomalyKind": anomaly_kind,
+                "threshold": int(round(threshold)),
+            },
             correlation_id=str(event.correlation_id) if event.correlation_id else None,
             causation_id=str(event.causation_id) if event.causation_id else None,
             actor_type="WATCHDOG",
@@ -379,6 +442,9 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.INFO,
             title=f"Decision: {summary}" if summary else "Agent Decision Recorded",
             summary=rationale or summary,
+            title_key="events.agentDecision.title" if summary else "events.agentDecision.titleFallback",
+            summary_key="events.agentDecision.summary",
+            message_params={"summary": summary, "rationale": rationale or summary},
             correlation_id=str(event.correlation_id) if event.correlation_id else None,
             causation_id=str(event.causation_id) if event.causation_id else None,
             actor_type=actor_type,
@@ -406,6 +472,12 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.WARNING,
             title=f"Approval Requested: {title}",
             summary=payload.get("description") or title,
+            title_key="events.approvalRequested.title",
+            summary_key="events.approvalRequested.summary",
+            message_params={
+                "title": title,
+                "description": payload.get("description") or title,
+            },
             correlation_id=str(event.correlation_id) if event.correlation_id else None,
             causation_id=str(event.causation_id) if event.causation_id else None,
             actor_type="AGENT",
@@ -425,6 +497,13 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.INFO,
             title=f"Proposal Decision: {decision.upper()}",
             summary=f"User {decision} proposal {approval_id}",
+            title_key="events.approvalResolved.title",
+            summary_key="events.approvalResolved.summary",
+            message_params={
+                "decision": decision.upper(),
+                "decisionRaw": decision,
+                "approvalId": approval_id,
+            },
             correlation_id=str(event.correlation_id) if event.correlation_id else None,
             causation_id=str(event.causation_id) if event.causation_id else None,
             actor_type="USER",
@@ -445,6 +524,9 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.INFO,
             title=f"Agent Action: {title}",
             summary=f"Created {action_type} action: {title}",
+            title_key="events.actionCreated.title",
+            summary_key="events.actionCreated.summary",
+            message_params={"title": title, "actionType": action_type},
             correlation_id=str(event.correlation_id) if event.correlation_id else None,
             causation_id=str(event.causation_id) if event.causation_id else None,
             actor_type="AGENT",
@@ -463,6 +545,12 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.INFO,
             title=f"Action Completed: {action_id[:8] if action_id else ''}",
             summary=f"Agent action {action_id} completed successfully",
+            title_key="events.actionCompleted.title",
+            summary_key="events.actionCompleted.summary",
+            message_params={
+                "shortId": action_id[:8] if action_id else "",
+                "actionId": action_id or "",
+            },
             correlation_id=str(event.correlation_id) if event.correlation_id else None,
             causation_id=str(event.causation_id) if event.causation_id else None,
             actor_type="AGENT",
@@ -481,6 +569,13 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.ERROR,
             title=f"Action Failed: {action_id[:8] if action_id else ''}",
             summary=f"Agent action {action_id} failed: {error}",
+            title_key="events.actionFailed.title",
+            summary_key="events.actionFailed.summary",
+            message_params={
+                "shortId": action_id[:8] if action_id else "",
+                "actionId": action_id or "",
+                "error": error,
+            },
             correlation_id=str(event.correlation_id) if event.correlation_id else None,
             causation_id=str(event.causation_id) if event.causation_id else None,
             actor_type="AGENT",
@@ -500,6 +595,9 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.INFO,
             title=f"Oracle Summary: {symbol}" if symbol else "Oracle Summary",
             summary=summary_text[:120] if summary_text else "Trading state summarized by LLM Oracle",
+            title_key="events.oracleSummary.title" if symbol else "events.oracleSummary.titleGlobal",
+            summary_key="events.oracleSummary.summary" if summary_text else "events.oracleSummary.summaryFallback",
+            message_params={"symbol": symbol or "", "summary": summary_text[:120] if summary_text else ""},
             correlation_id=event.correlation_id,
             causation_id=None,
             actor_type="AGENT",
@@ -518,6 +616,13 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.INFO,
             title=f"VCS Updated: {ref}",
             summary=f"Ref {ref} pointed to commit {commit_hash[:8] if commit_hash else ''}",
+            title_key="events.vcsUpdated.title",
+            summary_key="events.vcsUpdated.summary",
+            message_params={
+                "ref": ref,
+                "commitShort": commit_hash[:8] if commit_hash else "",
+                "commitHash": commit_hash or "",
+            },
             correlation_id=None,
             causation_id=None,
             actor_type="SYSTEM",
@@ -535,6 +640,9 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.ERROR,
             title=f"Runtime Error: {error_type}",
             summary=message or error_type,
+            title_key="events.runtimeError.title",
+            summary_key="events.runtimeError.summary",
+            message_params={"errorType": error_type, "message": message or error_type},
             correlation_id=event.correlation_id,
             causation_id=event.causation_id,
             actor_type=event.actor_type,
@@ -554,6 +662,13 @@ class TimelineProjector(ApplicationLoggingMixin):
             severity=Severity.from_value(severity, Severity.ERROR),
             title=f"Runtime Incident: {incident_id[:8] if incident_id else ''}",
             summary=summary,
+            title_key="events.runtimeIncident.title",
+            summary_key="events.runtimeIncident.summary",
+            message_params={
+                "shortId": incident_id[:8] if incident_id else "",
+                "incidentId": incident_id or "",
+                "summary": summary,
+            },
             correlation_id=event.correlation_id,
             causation_id=event.causation_id,
             actor_type=event.actor_type,

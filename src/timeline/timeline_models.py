@@ -30,6 +30,9 @@ class TimelineItem:
     severity: Severity = Severity.INFO
     title: str = ""
     summary: str = ""
+    title_key: Optional[str] = None
+    summary_key: Optional[str] = None
+    message_params: dict[str, Any] = field(default_factory=dict)
     correlation_id: Optional[str] = None
     causation_id: Optional[str] = None
     actor_type: str = "SYSTEM"
@@ -47,6 +50,9 @@ class TimelineItem:
             "severity": self.severity.value if isinstance(self.severity, Severity) else str(self.severity),
             "title": self.title,
             "summary": self.summary,
+            "title_key": self.title_key,
+            "summary_key": self.summary_key,
+            "message_params": self.message_params,
             "correlation_id": self.correlation_id,
             "causation_id": self.causation_id,
             "actor_type": self.actor_type,

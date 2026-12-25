@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date
 from typing import Optional
 
 from pydantic import BaseModel
 
 from api.interfaces.order import Order
 from src.core.interfaces.database_manager import DatabaseManager
-from src.database.repositories.providers.postgres_order_repository import PostgresOrderRepository
+from src.database.repositories.providers.postgres_order_repository import (
+    PostgresOrderRepository,
+)
+from src.server.i18n.calendar_resolver import CalendarBoundaryResolver, CalendarWindow
 
 
 class OrderDetail(BaseModel):
@@ -37,19 +40,24 @@ class OrderByDayService:
     def __init__(self, database_manager: DatabaseManager) -> None:
         self._database_manager = database_manager
 
-    def for_date(self, year: int, month: int, day: int) -> OrderByDayResponse:
+    def for_date(
+        self,
+        year: int,
+        month: int,
+        day: int,
+        tz: Optional[str] = None,
+    ) -> OrderByDayResponse:
         target = date(year, month, day)
-        orders = self._fetch_orders(target)
+        window = CalendarBoundaryResolver.day_window(target, tz_name=tz)
+        orders = self._fetch_orders(window)
         details = [self._to_detail(order) for order in orders]
         details.sort(key=lambda order: order.created_time)
         return OrderByDayResponse(date=target, count=len(details), orders=details)
 
-    def _fetch_orders(self, target: date) -> list[Order]:
-        start = datetime.combine(target, time.min, tzinfo=timezone.utc)
-        end = datetime.combine(target + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    def _fetch_orders(self, window: CalendarWindow) -> list[Order]:
         with self._database_manager.get_unit_of_work() as uow:
             repository = uow.get_repository(PostgresOrderRepository)
-            return repository.get_by_date_range(start, end)
+            return repository.get_by_date_range(window.start_utc, window.end_utc)
 
     @staticmethod
     def _to_detail(order: Order) -> OrderDetail:

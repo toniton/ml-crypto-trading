@@ -7,6 +7,8 @@ from src.agent.decision_investigation.prompts import EXPLAIN_DECISION_PROMPT
 from src.agent.decision_investigation.state import DecisionInvestigationState
 from src.agent.runtime.system_context import format_machine_snapshot
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.server.i18n.language_instruction import LanguageInstructionBuilder
+from src.server.i18n.locale_resolver import LocaleContext
 
 
 class ExplainDecisionNode:
@@ -26,7 +28,9 @@ class ExplainDecisionNode:
             explanation: DecisionExplanation = self._llm.generate_structured(
                 schema=DecisionExplanation,
                 prompt=prompt,
-                system_prompt=EXPLAIN_DECISION_PROMPT,
+                system_prompt=LanguageInstructionBuilder.append_to_prompt(
+                    EXPLAIN_DECISION_PROMPT, LocaleContext.current()
+                ),
             )
         except Exception:  # pylint: disable=broad-except
             explanation = self._build_fallback_explanation(evidence)

@@ -8,6 +8,8 @@ from src.agent.evidence_proposal.prompts import EVIDENCE_PROPOSAL_WRITER_PROMPT
 from src.agent.evidence_proposal.state import EvidenceProposalState
 from src.core.interfaces.llm_adapter import LlmAdapter
 from src.proposals.markdown_formatter import ProposalMarkdownFormatter
+from src.server.i18n.language_instruction import LanguageInstructionBuilder
+from src.server.i18n.locale_resolver import LocaleContext
 
 
 class SynthesizeNarrativeNode:
@@ -39,7 +41,9 @@ class SynthesizeNarrativeNode:
                         f"User request: {state.get('user_prompt', '')}\n\n"
                         f"Deterministic evaluation data:\n{json.dumps(prompt_payload, indent=2)}"
                     ),
-                    system_prompt=EVIDENCE_PROPOSAL_WRITER_PROMPT,
+                    system_prompt=LanguageInstructionBuilder.append_to_prompt(
+                        EVIDENCE_PROPOSAL_WRITER_PROMPT, LocaleContext.current()
+                    ),
                 )
                 if isinstance(synthesis, NarrativeSynthesis):
                     if synthesis.hypothesis.strip():

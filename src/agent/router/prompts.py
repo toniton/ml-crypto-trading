@@ -63,4 +63,8 @@ Routing Priority Rules:
      asks why trading stopped, why orders were not placed, or why an asset hasn't traded, prefer "runtime_debug".
    - Read-only inquiries (viewing configuration, running historical backtests, inspecting historical decisions)
      must proceed to their natural intent regardless of operational health degradation.
+7. Multilingual Input Handling:
+   - User prompts may be written in any language (e.g., Swedish, Chinese, French, Hindi, Spanish, German,
+     Italian, Arabic, or English). Always output canonical English intent values and structured identifiers.
+   - If requires_clarification is true, write clarification_question in the user's language.
 """

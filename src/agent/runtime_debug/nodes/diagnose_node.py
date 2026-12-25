@@ -6,6 +6,8 @@ from src.agent.runtime.system_context import format_machine_snapshot
 from src.agent.runtime_debug.models import ConfidenceLevel, DebugDiagnosis
 from src.agent.runtime_debug.state import RuntimeDebugState
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.server.i18n.language_instruction import LanguageInstructionBuilder
+from src.server.i18n.locale_resolver import LocaleContext
 
 RUNTIME_DIAGNOSE_SYSTEM_PROMPT = (
     "You are the operational runtime diagnostics analyst for Rio, an algorithmic crypto trading bot. "
@@ -197,7 +199,9 @@ class DiagnoseNode:
         try:
             response = self._llm.generate(
                 prompt=prompt,
-                system_prompt=RUNTIME_DIAGNOSE_SYSTEM_PROMPT,
+                system_prompt=LanguageInstructionBuilder.append_to_prompt(
+                    RUNTIME_DIAGNOSE_SYSTEM_PROMPT, LocaleContext.current()
+                ),
             )
             cleaned = (response or "").strip()
             if cleaned:
@@ -216,7 +220,10 @@ class DiagnoseNode:
         if self._llm.__class__.__name__ == "BenchmarkScriptedLlmAdapter":
             return self._llm.generate(
                 prompt=user_prompt,
-                system_prompt="Diagnose runtime operational state using bound tools and context.",
+                system_prompt=LanguageInstructionBuilder.append_to_prompt(
+                    "Diagnose runtime operational state using bound tools and context.",
+                    LocaleContext.current(),
+                ),
             )
 
         machine_ctx = format_machine_snapshot(
@@ -227,7 +234,9 @@ class DiagnoseNode:
         if not telemetry:
             return self._llm.generate(
                 prompt=f"{user_prompt}\n\n{machine_ctx}",
-                system_prompt=RUNTIME_DIAGNOSE_SYSTEM_PROMPT,
+                system_prompt=LanguageInstructionBuilder.append_to_prompt(
+                    RUNTIME_DIAGNOSE_SYSTEM_PROMPT, LocaleContext.current()
+                ),
             )
 
         grounded_prompt = (
@@ -238,7 +247,9 @@ class DiagnoseNode:
         )
         llm_summary = self._llm.generate(
             prompt=grounded_prompt,
-            system_prompt=RUNTIME_DIAGNOSE_SYSTEM_PROMPT,
+            system_prompt=LanguageInstructionBuilder.append_to_prompt(
+                RUNTIME_DIAGNOSE_SYSTEM_PROMPT, LocaleContext.current()
+            ),
         )
         return f"{llm_summary}\n\n#### Telemetry Reference\n{combined_telemetry}"
 

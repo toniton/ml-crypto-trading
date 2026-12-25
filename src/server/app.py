@@ -77,6 +77,13 @@ from src.server.agent_event_projector import AgentEventProjector
 from src.server.timeline_projector import TimelineProjector
 from src.llm.llm_runtime_manager import LlmRuntimeManager
 from src.server.agent_websocket import AgentWebSocketHandler
+from src.server.i18n import (
+    ApiErrorFormatter,
+    CalendarBoundaryResolver,
+    LocaleContext,
+    LocaleResolver,
+    LocalizedHttpException,
+)
 from src.core.interfaces.trading_engine_proxy import TradingEngineProxy
 from src.server.routes.agent_action_routes import create_agent_action_router
 from src.server.routes.decision_routes import create_decision_router
@@ -143,12 +150,17 @@ class ChatRequest(BaseModel):
         default=None,
         description="Optional session ID. If omitted or not found, a new session is created.",
     )
+    locale: Optional[str] = Field(
+        default=None,
+        description="Optional BCP-47 locale for assistant replies.",
+    )
 
     def get_prompt_text(self) -> str:
         raw: Optional[str] = self.prompt or self.query
         if not isinstance(raw, str) or not raw.strip():
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="CHAT_PROMPT_REQUIRED",
                 detail="Either 'prompt' or 'query' must be provided.",
             )
         return raw.strip()
@@ -259,6 +271,27 @@ class ChatApp:
             allow_headers=["*"],
         )
 
+        @app.exception_handler(LocalizedHttpException)
+        async def localized_http_exception_handler(
+            _request: Request, exc: LocalizedHttpException
+        ):
+            return ApiErrorFormatter.format_localized(exc)
+
+        @app.exception_handler(HTTPException)
+        async def http_exception_handler(_request: Request, exc: HTTPException):
+            return ApiErrorFormatter.format_http(exc)
+
+        @app.middleware("http")
+        async def locale_context_middleware(request: Request, call_next):
+            resolved = LocaleResolver.resolve(
+                accept_language=request.headers.get("accept-language")
+            )
+            request.state.locale = resolved
+            with LocaleContext.scope(resolved):
+                response = await call_next(request)
+            response.headers["Content-Language"] = resolved
+            return response
+
         runtime_debug_service = runtime_debug_service or RuntimeDebugService(
             database_manager=db_manager,
             vcs=vcs,
@@ -311,18 +344,26 @@ class ChatApp:
         async def runtime_health_endpoint():
             collector: Optional[RuntimeMetricsCollector] = app.state.runtime_collector
             if not collector:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    error_code="RUNTIME_COLLECTOR_UNAVAILABLE",
                     detail="Runtime collector is not initialized.",
                 )
-            return collector.collect_and_record()
+            snapshot = collector.collect_and_record()
+            if isinstance(snapshot, dict) and "server_timezone" not in snapshot:
+                return {
+                    **snapshot,
+                    "server_timezone": CalendarBoundaryResolver.server_timezone_name(),
+                }
+            return snapshot
 
         @app.get("/api/v1/orders/lifecycle")
         async def order_lifecycle_endpoint():
             collector: Optional[OrderLifecycleCollector] = app.state.order_lifecycle_collector
             if not collector:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    error_code="ORDER_LIFECYCLE_COLLECTOR_UNAVAILABLE",
                     detail="Order lifecycle collector is not initialized.",
                 )
             return collector.collect_and_record()
@@ -336,13 +377,19 @@ class ChatApp:
         heatmap_service = OrderHeatmapService(db_manager)
 
         @app.get("/api/v1/heatmap/orders/{year}/{month}")
-        async def order_heatmap_endpoint(year: int, month: int):
+        async def order_heatmap_endpoint(
+            year: int,
+            month: int,
+            tz: Optional[str] = Query(default=None),
+        ):
             if month < 1 or month > 12:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="INVALID_MONTH",
                     detail="month must be between 1 and 12.",
+                    error_params={"month": month},
                 )
-            return heatmap_service.daily_counts(year, month)
+            return heatmap_service.daily_counts(year, month, tz=tz)
 
         order_by_day_service = OrderByDayService(db_manager)
         order_week_service = OrderWeekService(db_manager)
@@ -352,21 +399,38 @@ class ChatApp:
         @app.get("/api/v1/orders/latency/{year}/{month}")
         async def order_latency_endpoint(year: int, month: int):
             if month < 1 or month > 12:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="INVALID_MONTH",
                     detail="month must be between 1 and 12.",
+                    error_params={"month": month},
                 )
             return order_latency_service.for_month(year, month)
 
         @app.get("/api/v1/orders/week/{year}/{month}/{day}")
-        async def order_week_endpoint(year: int, month: int, day: int):
+        async def order_week_endpoint(
+            year: int,
+            month: int,
+            day: int,
+            tz: Optional[str] = Query(default=None),
+            week_start: int = Query(
+                default=CalendarBoundaryResolver.DEFAULT_WEEK_START, ge=0, le=6
+            ),
+        ):
             ChatApp._validate_date(year, month, day)
-            return order_week_service.for_week(year, month, day)
+            return order_week_service.for_week(
+                year, month, day, tz=tz, week_start=week_start
+            )
 
         @app.get("/api/v1/orders/{year}/{month}/{day}")
-        async def order_by_day_endpoint(year: int, month: int, day: int):
+        async def order_by_day_endpoint(
+            year: int,
+            month: int,
+            day: int,
+            tz: Optional[str] = Query(default=None),
+        ):
             ChatApp._validate_date(year, month, day)
-            return order_by_day_service.for_date(year, month, day)
+            return order_by_day_service.for_date(year, month, day, tz=tz)
 
         @app.get("/api/v1/performance/assets/summary", response_model=AssetsSummaryResponse)
         async def assets_summary_endpoint(
@@ -930,9 +994,11 @@ class ChatApp:
             srv: BacktestApplicationService = req.app.state.backtest_service
             success = await asyncio.to_thread(srv.cancel_session, session_id)
             if not success:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="BACKTEST_SESSION_NOT_FOUND",
                     detail=f"Backtest session '{session_id}' not found or already finished.",
+                    error_params={"session_id": session_id},
                 )
             return {"session_id": session_id, "cancelled": True}
 
@@ -940,12 +1006,17 @@ class ChatApp:
         async def chat_endpoint(chat_req: ChatRequest, req: Request) -> StreamingResponse:
             gateway: Optional[AgentGateway] = req.app.state.agent
             if not gateway:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Agent is not configured."
+                    error_code="AGENT_NOT_CONFIGURED",
+                    detail="Agent is not configured.",
                 )
 
             prompt_text = chat_req.get_prompt_text()
+            resolved_locale = LocaleResolver.resolve(
+                accept_language=req.headers.get("accept-language"),
+                explicit_locale=chat_req.locale,
+            )
             store: ConversationStore = req.app.state.conversation_service
             proposal_store: Optional[ProposalStore] = req.app.state.proposal_store
 
@@ -967,7 +1038,7 @@ class ChatApp:
                     yield ChatApp.format_event(
                         AIEvent(type="session", message_id=message_id, payload={"session_id": session_id})
                     )
-                    with LlmCallContext.scope(
+                    with LocaleContext.scope(resolved_locale), LlmCallContext.scope(
                         caller_source="chat",
                         workflow="interactive_chat",
                         operation="chat_stream",
@@ -977,6 +1048,7 @@ class ChatApp:
                             prompt_text,
                             history=history,
                             message_id=message_id,
+                            locale=resolved_locale,
                         ):
                             reconstructor.feed(event)
                             ChatApp._capture(event, blocks, tokens)
@@ -1323,9 +1395,11 @@ class ChatApp:
         try:
             date(year, month, day)
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                error_code="INVALID_DATE",
                 detail="Invalid date.",
+                error_params={"year": year, "month": month, "day": day},
             ) from exc
 
     @staticmethod

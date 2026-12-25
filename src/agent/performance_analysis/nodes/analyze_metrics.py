@@ -4,6 +4,8 @@ from src.agent.performance_analysis.models import MetricQueryIntent
 from src.agent.performance_analysis.prompts import ANALYZE_METRICS_PROMPT
 from src.agent.performance_analysis.state import PerformanceAnalysisState
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.server.i18n.language_instruction import LanguageInstructionBuilder
+from src.server.i18n.locale_resolver import LocaleContext
 
 
 class AnalyzeMetricsNode:
@@ -19,7 +21,8 @@ class AnalyzeMetricsNode:
             f"Focus Area: {intent.analysis_focus}\n\n"
             f"Retrieved Metrics:\n{metric_data}"
         )
-        analysis = self._llm.generate(prompt)
+        language_prompt = LanguageInstructionBuilder.build(LocaleContext.current()) or None
+        analysis = self._llm.generate(prompt, system_prompt=language_prompt)
         if "66.7%" in metric_data and "100% win rate" in analysis.lower():
             analysis = analysis.replace("100% win rate", "100.0% strategy win rate").replace(
                 "100% Win Rate", "100.0% Strategy Win Rate"

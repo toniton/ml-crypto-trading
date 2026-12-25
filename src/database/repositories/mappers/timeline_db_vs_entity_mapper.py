@@ -35,6 +35,15 @@ class TimelineDBVSEntityMapper:
             else None
         )
         metadata_data = FormatHelper.to_json_compatible(entity.metadata or {})
+        if entity.title_key or entity.summary_key or entity.message_params:
+            metadata_data = dict(metadata_data) if isinstance(metadata_data, dict) else {}
+            metadata_data["_i18n"] = FormatHelper.to_json_compatible(
+                {
+                    "title_key": entity.title_key,
+                    "summary_key": entity.summary_key,
+                    "message_params": entity.message_params,
+                }
+            )
         category_val = entity.category.value if isinstance(entity.category, TimelineCategory) else entity.category
 
         return TimelineItemDao(
@@ -54,6 +63,26 @@ class TimelineDBVSEntityMapper:
             artifacts=artifacts_data,
             metadata_=metadata_data,
         )
+
+    @staticmethod
+    def _extract_i18n(
+        raw_metadata: object,
+    ) -> tuple[dict, Optional[str], Optional[str], dict]:
+        if not isinstance(raw_metadata, dict):
+            return {}, None, None, {}
+        metadata_dict = dict(raw_metadata)
+        i18n_block = metadata_dict.pop("_i18n", None)
+        if not isinstance(i18n_block, dict):
+            return metadata_dict, None, None, {}
+        raw_title_key = i18n_block.get("title_key")
+        raw_summary_key = i18n_block.get("summary_key")
+        raw_params = i18n_block.get("message_params")
+        title_key = str(raw_title_key) if isinstance(raw_title_key, str) else None
+        summary_key = (
+            str(raw_summary_key) if isinstance(raw_summary_key, str) else None
+        )
+        message_params = dict(raw_params) if isinstance(raw_params, dict) else {}
+        return metadata_dict, title_key, summary_key, message_params
 
     @staticmethod
     def map_to_entity(dao: TimelineItemDao) -> TimelineItem:
@@ -87,7 +116,9 @@ class TimelineDBVSEntityMapper:
             except ValueError:
                 category_enum = TimelineCategory.SYSTEM
 
-        metadata_dict = dao.metadata_ if isinstance(dao.metadata_, dict) else {}
+        metadata_dict, title_key, summary_key, message_params = (
+            TimelineDBVSEntityMapper._extract_i18n(dao.metadata_)
+        )
 
         return TimelineItem(
             timeline_id=dao.id,
@@ -96,6 +127,9 @@ class TimelineDBVSEntityMapper:
             severity=Severity.from_value(dao.severity, Severity.INFO),
             title=dao.title or "",
             summary=dao.summary or "",
+            title_key=title_key,
+            summary_key=summary_key,
+            message_params=message_params,
             correlation_id=dao.correlation_id,
             causation_id=dao.causation_id,
             actor_type=dao.actor_type or "SYSTEM",

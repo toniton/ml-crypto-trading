@@ -4,6 +4,8 @@ from src.agent.portfolio_insights.models import PortfolioAnalysisResult
 from src.agent.portfolio_insights.prompts import ANALYZE_PORTFOLIO_PROMPT
 from src.agent.portfolio_insights.state import PortfolioInsightsState
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.server.i18n.language_instruction import LanguageInstructionBuilder
+from src.server.i18n.locale_resolver import LocaleContext
 
 
 class AnalyzePortfolioNode:
@@ -39,10 +41,16 @@ class AnalyzePortfolioNode:
             analysis: PortfolioAnalysisResult = self._llm.generate_structured(
                 schema=PortfolioAnalysisResult,
                 prompt=prompt,
-                system_prompt=ANALYZE_PORTFOLIO_PROMPT,
+                system_prompt=LanguageInstructionBuilder.append_to_prompt(
+                    ANALYZE_PORTFOLIO_PROMPT, LocaleContext.current()
+                ),
             )
         except Exception:  # pylint: disable=broad-except
-            analysis_text = self._llm.generate(prompt)
+            analysis_text = self._llm.generate(
+                prompt,
+                system_prompt=LanguageInstructionBuilder.build(LocaleContext.current())
+                or None,
+            )
             analysis = PortfolioAnalysisResult(
                 findings=[analysis_text],
                 overall_health="HEALTHY",
