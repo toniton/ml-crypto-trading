@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Optional, Sequence
 
 from api.interfaces.candle import Candle
 from src.backtest.backtest_data_loader import HistoricalDataPoint
@@ -65,3 +65,37 @@ class DatasetIntegrityGuard:
                     f"start_time {candle.start_time} <= previous {prev_time}"
                 )
             prev_time = candle.start_time
+
+    @classmethod
+    def validate_same_venue(
+            cls,
+            dataset_exchange: Optional[str],
+            expected_exchange: Optional[str],
+            require_known_venue: bool = False,
+    ) -> None:
+        """Reject historical datasets whose exchange venue differs from expected."""
+        normalized_expected = (
+            expected_exchange.strip().upper()
+            if expected_exchange and expected_exchange.strip()
+            else None
+        )
+        normalized_dataset = (
+            dataset_exchange.strip().upper()
+            if dataset_exchange and dataset_exchange.strip()
+            else None
+        )
+        if normalized_expected is None:
+            return
+        if normalized_dataset is None:
+            if require_known_venue:
+                raise DatasetIntegrityError(
+                    f"Historical dataset is missing venue metadata; "
+                    f"expected {normalized_expected}."
+                )
+            return
+        if normalized_dataset != normalized_expected:
+            raise DatasetIntegrityError(
+                f"Cross-venue historical data rejected: dataset venue "
+                f"{normalized_dataset} does not match expected venue "
+                f"{normalized_expected}."
+            )

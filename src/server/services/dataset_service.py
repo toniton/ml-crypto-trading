@@ -21,6 +21,7 @@ class DatasetMetadata:
     file_size_bytes: int
     sha256: str
     created_at: str
+    exchange: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -60,7 +61,12 @@ class DatasetService:
             return str(csv_file)
         return None
 
-    def validate_and_save_csv(self, filename: str, content: bytes) -> DatasetMetadata:
+    def validate_and_save_csv(
+            self,
+            filename: str,
+            content: bytes,
+            exchange: Optional[str] = None,
+    ) -> DatasetMetadata:
         if not content:
             raise DatasetValidationError("Dataset file is empty.")
 
@@ -157,6 +163,9 @@ class DatasetService:
             norm_content = f.read()
         sha256_hash = hashlib.sha256(norm_content).hexdigest()
 
+        normalized_exchange = (
+            exchange.strip().upper() if exchange and exchange.strip() else None
+        )
         metadata = DatasetMetadata(
             id=dataset_id,
             filename=filename,
@@ -166,6 +175,7 @@ class DatasetService:
             file_size_bytes=len(norm_content),
             sha256=sha256_hash,
             created_at=datetime.now(timezone.utc).isoformat(),
+            exchange=normalized_exchange,
         )
 
         meta_path = self._storage_dir / f"{dataset_id}.meta.json"

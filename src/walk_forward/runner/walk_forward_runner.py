@@ -101,6 +101,7 @@ class WalkForwardRunner(ApplicationLoggingMixin):
             end_time=spec.period.end_time if spec.period else None,
             data_source=ds_req,
             initial_balance=spec.initial_balance,
+            expected_exchange=asset.exchange.value,
         )
         try:
             dataset = source.load(full_request)
@@ -114,6 +115,9 @@ class WalkForwardRunner(ApplicationLoggingMixin):
 
         # 2. Data Integrity Guard
         DatasetIntegrityGuard.validate_historical_points(dataset.data_points)
+        DatasetIntegrityGuard.validate_same_venue(
+            dataset.exchange, asset.exchange.value
+        )
 
         # 3. Generate Folds
         fold_gen = WalkForwardFoldGenerator(spec.windows)
@@ -283,6 +287,7 @@ class WalkForwardRunner(ApplicationLoggingMixin):
             initial_balance=initial_balance,
             execution=exec_cfg,
             warmup_start_time=warmup_start_time,
+            expected_exchange=asset.exchange.value,
         )
         session = BacktestSession(
             ticker_symbol=asset.ticker_symbol,

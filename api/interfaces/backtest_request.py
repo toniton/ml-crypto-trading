@@ -26,6 +26,7 @@ class BacktestDataSourceRequest:
     source_type: BacktestDataSourceType = BacktestDataSourceType.CSV
     source_id: Optional[str] = None
     path: Optional[str] = None
+    exchange: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -37,3 +38,4 @@ class BacktestRequest:
     initial_balance: Decimal = Decimal("10000.0")
     execution: ExecutionConfiguration = field(default_factory=ExecutionConfiguration)
     warmup_start_time: Optional[datetime] = None
+    expected_exchange: Optional[str] = None

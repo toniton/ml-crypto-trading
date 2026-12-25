@@ -17,6 +17,7 @@ from src.backtest.data.recorded_market_data_source import RecordedMarketDataSour
 from src.core.interfaces.data_source import DataSource
 from src.recorder.market_data_store import MarketDataStore
 from src.server.services.dataset_service import DatasetService
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityGuard
 
 MAX_PINNED_SNAPSHOTS = 64
 
@@ -64,11 +65,23 @@ class BacktestDataSourceResolver:
     ) -> DataSource[BacktestRequest, BacktestDataSet]:
         if request.source_type == BacktestDataSourceType.CSV:
             path = request.path
+            metadata_exchange: Optional[str] = None
             if not path and request.source_id:
                 path = self._dataset_service.get_dataset_csv_path(request.source_id)
+                metadata = self._dataset_service.get_dataset(request.source_id)
+                if metadata is not None:
+                    metadata_exchange = metadata.exchange
             if not path:
-                raise ValueError("A CSV data source requires a valid 'path' or 'source_id'.")
-            return CsvBacktestDataSource(path)
+                raise ValueError(
+                    "A CSV data source requires a valid 'path' or 'source_id'."
+                )
+            if metadata_exchange is not None and request.exchange is not None:
+                DatasetIntegrityGuard.validate_same_venue(
+                    metadata_exchange, request.exchange
+                )
+            return CsvBacktestDataSource(
+                path, exchange=metadata_exchange or request.exchange
+            )
 
         if request.source_type == BacktestDataSourceType.MARKET_DATA:
             if request.source_id:
