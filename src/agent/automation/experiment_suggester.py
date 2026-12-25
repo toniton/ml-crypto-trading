@@ -13,6 +13,7 @@ from src.agent.monitoring.activity_state import AssetActivityState
 from src.backtest.analysis.drift_detector import DriftReport
 from src.configuration.strategy_config import StrategyConfig
 from src.events.agent_events import TradingActivityAnomalyDetectedEvent
+from src.research.governance.oos_holdout import OosAuditRegistry
 from src.trading.strategies.strategy_registry import StrategyRegistry
 
 DEFAULT_LOOKBACK_SECONDS = 86400.0
@@ -57,10 +58,12 @@ class NoSignalsExperimentSuggester:
             configuration_service: ConfigurationService,
             strategy_registry: Optional[StrategyRegistry] = None,
             default_lookback_seconds: float = DEFAULT_LOOKBACK_SECONDS,
+            oos_audit_registry: Optional[OosAuditRegistry] = None,
     ) -> None:
         self._configuration_service = configuration_service
         self._strategy_registry = strategy_registry
         self._default_lookback_seconds = default_lookback_seconds
+        self._oos_audit_registry = oos_audit_registry
 
     def suggest(
             self,
@@ -68,6 +71,8 @@ class NoSignalsExperimentSuggester:
             state: Optional[AssetActivityState] = None,
             drift: Optional[DriftReport] = None,
     ) -> SuggestedExperimentProposal:
+        if self._oos_audit_registry is not None:
+            self._oos_audit_registry.assert_tuning_allowed(event.asset)
         asset_config, base_commit = (
             self._configuration_service.get_asset_config_snapshot(event.asset)
         )

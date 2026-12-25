@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -10,13 +11,14 @@ from api.interfaces.promotion import (
     GateEvaluationResult,
     PromotionPolicyConfig,
 )
+from api.interfaces.research import StrategyResearchReport
 from src.server.services.canonical_config import CanonicalConfigService
 
 
 class PromotionPolicy:
     """Evaluates promotion Gates A, B, and C against configurable thresholds."""
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
             min_trades: int = 5,
             max_drawdown_pct: float = 15.0,
@@ -28,6 +30,12 @@ class PromotionPolicy:
             min_return_vs_baseline_pct: float = 0.0,
             require_telemetry: bool = True,
             max_runtime_errors: int = 0,
+            require_statistical_validation: bool = False,
+            min_effective_sample_size: float = 30.0,
+            min_deflated_sharpe_ratio: float = 0.95,
+            max_pbo: float = 0.50,
+            max_placebo_p_value: float = 0.05,
+            min_break_even_cost_multiplier: float = 1.5,
     ) -> None:
         self.min_trades = min_trades
         self.max_drawdown_pct = max_drawdown_pct
@@ -39,6 +47,12 @@ class PromotionPolicy:
         self.min_return_vs_baseline_pct = min_return_vs_baseline_pct
         self.require_telemetry = require_telemetry
         self.max_runtime_errors = max_runtime_errors
+        self.require_statistical_validation = require_statistical_validation
+        self.min_effective_sample_size = min_effective_sample_size
+        self.min_deflated_sharpe_ratio = min_deflated_sharpe_ratio
+        self.max_pbo = max_pbo
+        self.max_placebo_p_value = max_placebo_p_value
+        self.min_break_even_cost_multiplier = min_break_even_cost_multiplier
 
     @classmethod
     def from_config(
@@ -57,6 +71,12 @@ class PromotionPolicy:
             min_return_vs_baseline_pct=config.min_return_vs_baseline_pct,
             require_telemetry=config.require_telemetry,
             max_runtime_errors=config.max_runtime_errors,
+            require_statistical_validation=config.require_statistical_validation,
+            min_effective_sample_size=config.min_effective_sample_size,
+            min_deflated_sharpe_ratio=config.min_deflated_sharpe_ratio,
+            max_pbo=config.max_pbo,
+            max_placebo_p_value=config.max_placebo_p_value,
+            min_break_even_cost_multiplier=config.min_break_even_cost_multiplier,
         )
 
     def to_config(self) -> PromotionPolicyConfig:
@@ -70,7 +90,182 @@ class PromotionPolicy:
             min_return_vs_baseline_pct=self.min_return_vs_baseline_pct,
             require_telemetry=self.require_telemetry,
             max_runtime_errors=self.max_runtime_errors,
+            require_statistical_validation=self.require_statistical_validation,
+            min_effective_sample_size=self.min_effective_sample_size,
+            min_deflated_sharpe_ratio=self.min_deflated_sharpe_ratio,
+            max_pbo=self.max_pbo,
+            max_placebo_p_value=self.max_placebo_p_value,
+            min_break_even_cost_multiplier=self.min_break_even_cost_multiplier,
         )
+
+    def _evaluate_statistical_checks(
+            self,
+            research_report: Optional[StrategyResearchReport | Mapping[str, Any]],
+    ) -> tuple[list[GateCheckItem], bool]:
+        if not self.require_statistical_validation:
+            return [], False
+
+        payload: Optional[dict[str, Any]] = None
+        if isinstance(research_report, StrategyResearchReport):
+            payload = research_report.model_dump(mode="python")
+        elif isinstance(research_report, Mapping):
+            payload = dict(research_report)
+
+        if payload is None:
+            return [
+                GateCheckItem(
+                    name="statistical_validation_available",
+                    status=GateCheckStatus.FAILED,
+                    message="Statistical research report is missing.",
+                )
+            ], True
+
+        validation = payload.get("statistical_validation")
+        inference = validation.get("inference") if isinstance(validation, Mapping) else None
+        if (
+            not isinstance(validation, Mapping)
+            or validation.get("status") != "SUFFICIENT"
+            or not isinstance(inference, Mapping)
+        ):
+            status_val = validation.get("status") if isinstance(validation, Mapping) else None
+            return [
+                GateCheckItem(
+                    name="statistical_validation_available",
+                    status=GateCheckStatus.FAILED,
+                    message=(
+                        "Statistical validation evidence is insufficient "
+                        f"(status={status_val})."
+                    ),
+                    value=status_val,
+                    threshold="SUFFICIENT",
+                )
+            ], True
+
+        checks: list[GateCheckItem] = []
+        evidence_missing = False
+
+        eff_n = float(inference.get("effective_sample_size", 0.0))
+        eff_n_ok = eff_n >= self.min_effective_sample_size
+        checks.append(
+            GateCheckItem(
+                name="statistical_effective_sample_size",
+                status=GateCheckStatus.PASSED if eff_n_ok else GateCheckStatus.FAILED,
+                message=(
+                    f"Effective sample size {eff_n:.1f} meets minimum "
+                    f"{self.min_effective_sample_size:.1f}."
+                    if eff_n_ok
+                    else (
+                        f"Effective sample size {eff_n:.1f} below minimum "
+                        f"{self.min_effective_sample_size:.1f}."
+                    )
+                ),
+                value=eff_n,
+                threshold=self.min_effective_sample_size,
+            )
+        )
+
+        dsr = validation.get("deflated_sharpe")
+        if isinstance(dsr, Mapping) and dsr.get("deflated_sharpe_ratio") is not None:
+            dsr_val = float(dsr["deflated_sharpe_ratio"])
+            dsr_ok = dsr_val >= self.min_deflated_sharpe_ratio
+            checks.append(
+                GateCheckItem(
+                    name="statistical_deflated_sharpe_ratio",
+                    status=GateCheckStatus.PASSED if dsr_ok else GateCheckStatus.FAILED,
+                    message=(
+                        f"DSR {dsr_val:.3f} meets minimum {self.min_deflated_sharpe_ratio:.3f}."
+                        if dsr_ok
+                        else (
+                            f"DSR {dsr_val:.3f} below minimum "
+                            f"{self.min_deflated_sharpe_ratio:.3f}."
+                        )
+                    ),
+                    value=dsr_val,
+                    threshold=self.min_deflated_sharpe_ratio,
+                )
+            )
+        else:
+            evidence_missing = True
+            checks.append(
+                GateCheckItem(
+                    name="statistical_deflated_sharpe_ratio",
+                    status=GateCheckStatus.FAILED,
+                    message="Deflated Sharpe Ratio result is missing.",
+                    value=None,
+                    threshold=self.min_deflated_sharpe_ratio,
+                )
+            )
+
+        pbo = validation.get("pbo")
+        if isinstance(pbo, Mapping) and pbo.get("available") is True and pbo.get("pbo") is not None:
+            pbo_val = float(pbo["pbo"])
+            pbo_ok = pbo_val <= self.max_pbo
+            checks.append(
+                GateCheckItem(
+                    name="statistical_pbo",
+                    status=GateCheckStatus.PASSED if pbo_ok else GateCheckStatus.FAILED,
+                    message=(
+                        f"PBO {pbo_val:.3f} within limit {self.max_pbo:.3f}."
+                        if pbo_ok
+                        else f"PBO {pbo_val:.3f} exceeds limit {self.max_pbo:.3f}."
+                    ),
+                    value=pbo_val,
+                    threshold=self.max_pbo,
+                )
+            )
+
+        placebo = validation.get("placebo")
+        if (
+            isinstance(placebo, Mapping)
+            and placebo.get("available") is True
+            and placebo.get("empirical_p_value") is not None
+        ):
+            placebo_p = float(placebo["empirical_p_value"])
+            placebo_ok = placebo_p <= self.max_placebo_p_value
+            checks.append(
+                GateCheckItem(
+                    name="statistical_placebo_p_value",
+                    status=GateCheckStatus.PASSED if placebo_ok else GateCheckStatus.FAILED,
+                    message=(
+                        f"Placebo p-value {placebo_p:.4f} within limit "
+                        f"{self.max_placebo_p_value:.4f}."
+                        if placebo_ok
+                        else (
+                            f"Placebo p-value {placebo_p:.4f} exceeds limit "
+                            f"{self.max_placebo_p_value:.4f}."
+                        )
+                    ),
+                    value=placebo_p,
+                    threshold=self.max_placebo_p_value,
+                )
+            )
+
+        robustness = payload.get("robustness")
+        if (
+            isinstance(robustness, Mapping)
+            and robustness.get("break_even_cost_multiplier") is not None
+        ):
+            cost_mult = float(robustness["break_even_cost_multiplier"])
+            cost_ok = cost_mult >= self.min_break_even_cost_multiplier
+            checks.append(
+                GateCheckItem(
+                    name="robustness_break_even_cost_multiplier",
+                    status=GateCheckStatus.PASSED if cost_ok else GateCheckStatus.FAILED,
+                    message=(
+                        f"Break-even cost multiplier {cost_mult:.2f}x meets minimum "
+                        f"{self.min_break_even_cost_multiplier:.2f}x."
+                        if cost_ok
+                        else (
+                            f"Break-even cost multiplier {cost_mult:.2f}x below minimum "
+                            f"{self.min_break_even_cost_multiplier:.2f}x."
+                        )
+                    ),
+                    value=cost_mult,
+                    threshold=self.min_break_even_cost_multiplier,
+                )
+            )
+
+        return checks, evidence_missing
 
     def evaluate_gate_a(
             self,
@@ -78,6 +273,7 @@ class PromotionPolicy:
             experiment: dict[str, Any],
             base_commit: Optional[str] = None,
             run_bindings: Optional[list[dict[str, Any]]] = None,
+            research_report: Optional[StrategyResearchReport | Mapping[str, Any]] = None,
     ) -> GateEvaluationResult:
         checks: list[GateCheckItem] = []
 
@@ -148,6 +344,9 @@ class PromotionPolicy:
             )
         )
 
+        stat_checks, _ = self._evaluate_statistical_checks(research_report)
+        checks.extend(stat_checks)
+
         all_passed = all(c.status == GateCheckStatus.PASSED for c in checks)
         decision = GateDecision.PASS if all_passed else GateDecision.FAIL
 
@@ -163,6 +362,7 @@ class PromotionPolicy:
             metrics: dict[str, Any],
             baseline_metrics: Optional[dict[str, Any]] = None,
             operational_diagnostics: Optional[dict[str, Any]] = None,
+            research_report: Optional[StrategyResearchReport | Mapping[str, Any]] = None,
     ) -> GateEvaluationResult:
         checks: list[GateCheckItem] = []
 
@@ -309,9 +509,13 @@ class PromotionPolicy:
             )
         )
 
-        if not trades_passed or baseline_missing or telemetry_missing:
+        stat_checks, stat_missing = self._evaluate_statistical_checks(research_report)
+        checks.extend(stat_checks)
+        stat_failed = any(c.status == GateCheckStatus.FAILED for c in stat_checks)
+
+        if not trades_passed or baseline_missing or telemetry_missing or stat_missing:
             decision = GateDecision.INCONCLUSIVE
-        elif dd_passed and return_passed and errors_passed:
+        elif dd_passed and return_passed and errors_passed and not stat_failed:
             decision = GateDecision.PASS
         else:
             decision = GateDecision.FAIL
