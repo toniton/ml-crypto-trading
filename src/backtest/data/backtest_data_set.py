@@ -14,6 +14,7 @@ class BacktestDataSet:
     start_time: datetime
     end_time: datetime
     data_points: tuple[HistoricalDataPoint, ...]
+    exchange: Optional[str] = None
     _index: dict[int, HistoricalDataPoint] = field(
         default_factory=dict, repr=False, compare=False
     )

@@ -16,18 +16,24 @@ class DeflatedSharpeCalculator:
 
     SIGNIFICANCE_THRESHOLD = 0.95
 
-    def __init__(self, periods_per_year: float = 252.0) -> None:
+    def __init__(self, periods_per_year: float = 365.0) -> None:
         self._periods_per_year = float(periods_per_year)
         self._normal = NormalDist()
 
-    def calculate(
+    def calculate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         inference: ReturnInferenceResult,
         raw_trials: int = 1,
         trial_return_matrix: Optional[Sequence[Sequence[float]]] = None,
         cross_trial_sharpe_std: Optional[float] = None,
+        periods_per_year: Optional[float] = None,
     ) -> DeflatedSharpeResult:
         """Compute DSR adjusting observed Sharpe for skewness, kurtosis, and trial multiplicity."""
+        effective_ppy = (
+            float(periods_per_year)
+            if periods_per_year is not None and periods_per_year > 0.0
+            else self._periods_per_year
+        )
         trials = max(1, int(raw_trials))
         effective_trials = float(trials)
         sharpe_std = cross_trial_sharpe_std
@@ -38,14 +44,16 @@ class DeflatedSharpeCalculator:
                 trials = max(trials, int(matrix.shape[1]))
                 effective_trials = self.estimate_effective_trials(matrix)
                 if sharpe_std is None:
-                    sharpe_std = self._estimate_sharpe_dispersion(matrix)
+                    sharpe_std = self._estimate_sharpe_dispersion(
+                        matrix, periods_per_year=effective_ppy
+                    )
 
         if sharpe_std is None or sharpe_std <= 0.0:
             sharpe_std = max(0.5, inference.adjusted_sharpe_se)
 
         expected_max_sr = self._expected_max_sharpe(effective_trials, sharpe_std)
 
-        ann_factor = math.sqrt(self._periods_per_year)
+        ann_factor = math.sqrt(effective_ppy)
         obs_per_period = inference.sharpe_ratio / ann_factor
         bench_per_period = expected_max_sr / ann_factor
         eff_n = max(2.0, inference.effective_sample_size)
@@ -92,10 +100,19 @@ class DeflatedSharpeCalculator:
         avg_corr = max(0.0, off_diag_sum / float(k * (k - 1)))
         return max(1.0, float(n_trials) / (1.0 + (float(n_trials) - 1.0) * avg_corr))
 
-    def _estimate_sharpe_dispersion(self, matrix: np.ndarray) -> float:
+    def _estimate_sharpe_dispersion(
+        self,
+        matrix: np.ndarray,
+        periods_per_year: Optional[float] = None,
+    ) -> float:
         means = np.mean(matrix, axis=0)
         stds = np.std(matrix, axis=0, ddof=1)
-        ann = math.sqrt(self._periods_per_year)
+        effective_ppy = (
+            float(periods_per_year)
+            if periods_per_year is not None and periods_per_year > 0.0
+            else self._periods_per_year
+        )
+        ann = math.sqrt(effective_ppy)
         sharpes = np.where(stds > 1e-12, (means / stds) * ann, 0.0)
         dispersion = float(np.std(sharpes, ddof=1)) if sharpes.size > 1 else 0.5
         return max(0.25, dispersion)

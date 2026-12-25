@@ -21,11 +21,18 @@ class BacktestDataSourceType(str, Enum):
     MARKET_DATA = "market_data"
 
 
+class DatasetPartitionMode(str, Enum):
+    FULL = "FULL"
+    DEVELOPMENT_ONLY = "DEVELOPMENT_ONLY"
+    LOCKED_OOS = "LOCKED_OOS"
+
+
 @dataclass(frozen=True)
 class BacktestDataSourceRequest:
     source_type: BacktestDataSourceType = BacktestDataSourceType.CSV
     source_id: Optional[str] = None
     path: Optional[str] = None
+    exchange: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -37,3 +44,10 @@ class BacktestRequest:
     initial_balance: Decimal = Decimal("10000.0")
     execution: ExecutionConfiguration = field(default_factory=ExecutionConfiguration)
     warmup_start_time: Optional[datetime] = None
+    expected_exchange: Optional[str] = None
+    partition_mode: DatasetPartitionMode = DatasetPartitionMode.FULL
+    holdout_fraction: float = 0.20
+    oos_campaign_id: Optional[str] = None
+    oos_commit_hash: Optional[str] = None
+    oos_candidate_id: Optional[str] = None
+    oos_actor: Optional[str] = None

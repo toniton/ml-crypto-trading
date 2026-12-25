@@ -19,6 +19,7 @@ class MarketDataStore:
         self._lock = Lock()
         self._max_age = max_age if isinstance(max_age, timedelta) else None
         self._ticker_max_ages: dict[str, timedelta] = {}
+        self._ticker_venues: dict[str, str] = {}
         self._max_observations = max_observations
         self._observations: dict[str, dict[int, MarketData]] = {}
         self._latest_timestamp: Optional[int] = None
@@ -45,15 +46,62 @@ class MarketDataStore:
     def _max_age_for_locked(self, ticker_symbol: str) -> Optional[timedelta]:
         return self._ticker_max_ages.get(ticker_symbol, self._max_age)
 
-    def record(self, ticker_symbol: str, market_data: MarketData) -> None:
+    @staticmethod
+    def _normalize_venue(venue: str) -> str:
+        normalized = venue.strip().upper()
+        if not normalized:
+            raise ValueError("Venue identifier must not be empty.")
+        return normalized
+
+    def _set_or_verify_venue_locked(
+            self,
+            ticker_symbol: str,
+            venue: Optional[str],
+    ) -> None:
+        if venue is None:
+            return
+        normalized = self._normalize_venue(venue)
+        existing = self._ticker_venues.get(ticker_symbol)
+        if existing is not None and existing != normalized:
+            raise ValueError(
+                f"Venue mismatch for {ticker_symbol}: store holds {existing} "
+                f"data, refusing {normalized} data."
+            )
+        self._ticker_venues[ticker_symbol] = normalized
+
+    def set_ticker_venue(self, ticker_symbol: str, venue: str) -> None:
+        """Bind a ticker to a single authoritative exchange venue."""
+        with self._lock:
+            self._set_or_verify_venue_locked(ticker_symbol, venue)
+
+    def venue_for(self, ticker_symbol: str) -> Optional[str]:
+        """Return the recorded exchange venue for a ticker, if known."""
+        with self._lock:
+            return self._ticker_venues.get(ticker_symbol)
+
+    def record(
+            self,
+            ticker_symbol: str,
+            market_data: MarketData,
+            venue: Optional[str] = None,
+    ) -> None:
         timestamp = int(market_data.timestamp)
         with self._lock:
+            self._set_or_verify_venue_locked(ticker_symbol, venue)
             self._store_locked(ticker_symbol, timestamp, market_data, overwrite=True)
 
-    def record_if_absent(self, ticker_symbol: str, market_data: MarketData) -> bool:
+    def record_if_absent(
+            self,
+            ticker_symbol: str,
+            market_data: MarketData,
+            venue: Optional[str] = None,
+    ) -> bool:
         timestamp = int(market_data.timestamp)
         with self._lock:
-            return self._store_locked(ticker_symbol, timestamp, market_data, overwrite=False)
+            self._set_or_verify_venue_locked(ticker_symbol, venue)
+            return self._store_locked(
+                ticker_symbol, timestamp, market_data, overwrite=False
+            )
 
     def _store_locked(
             self,
@@ -196,8 +244,11 @@ class MarketDataStore:
             items = tuple(item for item in items if int(item.timestamp) <= end_epoch)
 
         frozen_store = MarketDataStore(max_age=None)
+        venue = self.venue_for(ticker_symbol)
+        if venue is not None:
+            frozen_store.set_ticker_venue(ticker_symbol, venue)
         for item in items:
-            frozen_store.record(ticker_symbol, item)
+            frozen_store.record(ticker_symbol, item, venue=venue)
         return frozen_store
 
     def dataset_id(self, ticker_symbol: str) -> str:

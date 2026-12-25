@@ -25,7 +25,7 @@ class StatisticalValidationService:
 
     def __init__(
         self,
-        periods_per_year: float = 252.0,
+        periods_per_year: float = 365.0,
         placebo_count: int = PlaceboTestRunner.DEFAULT_PLACEBOS,
         bootstrap_samples: int = ReturnSeriesInference.DEFAULT_BOOTSTRAP_SAMPLES,
         seed: int = 42,
@@ -43,13 +43,20 @@ class StatisticalValidationService:
             seed=seed,
         )
 
-    def validate(
+    def validate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         ticker_symbol: str,
         returns: Sequence[float],
         raw_trials: int = 1,
         trial_return_matrix: Optional[Sequence[Sequence[float]]] = None,
         source_run_id: Optional[str] = None,
+        periods_per_year: Optional[float] = None,
+        market_returns: Optional[Sequence[float]] = None,
+        positions: Optional[Sequence[float]] = None,
+        selected_candidate_id: Optional[str] = None,
+        campaign_id: Optional[str] = None,
+        total_campaign_trials: Optional[int] = None,
+        failed_or_cancelled_trials: int = 0,
     ) -> StatisticalValidationReport:
         """Run full statistical validation (inference, DSR, PBO, placebos) on a return series."""
         finite_arr = np.asarray(returns, dtype=np.float64)
@@ -59,6 +66,10 @@ class StatisticalValidationService:
             return StatisticalValidationReport(
                 ticker_symbol=ticker_symbol,
                 source_run_id=source_run_id,
+                selected_candidate_id=selected_candidate_id,
+                campaign_id=campaign_id,
+                total_campaign_trials=total_campaign_trials,
+                failed_or_cancelled_trials=failed_or_cancelled_trials,
                 status="INSUFFICIENT_DATA",
                 assessment=(
                     f"Only {finite_count} finite return observation(s) available; at least "
@@ -69,25 +80,43 @@ class StatisticalValidationService:
                 ],
             )
 
-        inference = self._inference.evaluate(finite_arr)
+        inference = self._inference.evaluate(
+            finite_arr,
+            periods_per_year=periods_per_year,
+        )
         dsr = self._dsr.calculate(
             inference=inference,
             raw_trials=raw_trials,
             trial_return_matrix=trial_return_matrix,
+            periods_per_year=periods_per_year,
         )
         pbo = (
             self._pbo.calculate(trial_return_matrix)
             if trial_return_matrix is not None
             else PboResult(available=False, note="Multi-trial return matrix not provided.")
         )
-        placebo = self._placebo.run(returns)
+        placebo = self._placebo.run(
+            returns,
+            market_returns=market_returns,
+            positions=positions,
+            periods_per_year=periods_per_year,
+        )
 
         outstanding = self._collect_outstanding_requirements(inference, dsr, pbo, placebo)
+        if failed_or_cancelled_trials > 0:
+            outstanding.append(
+                f"Multiple-testing deflation includes {failed_or_cancelled_trials} "
+                f"failed or cancelled trial(s) from the experiment ledger."
+            )
         assessment = self._build_assessment(inference, dsr, pbo, placebo, outstanding)
 
         return StatisticalValidationReport(
             ticker_symbol=ticker_symbol,
             source_run_id=source_run_id,
+            selected_candidate_id=selected_candidate_id,
+            campaign_id=campaign_id,
+            total_campaign_trials=total_campaign_trials,
+            failed_or_cancelled_trials=failed_or_cancelled_trials,
             status="SUFFICIENT",
             inference=inference,
             deflated_sharpe=dsr,

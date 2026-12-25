@@ -16,7 +16,7 @@ class PlaceboTestRunner:
     def __init__(
         self,
         placebo_count: int = DEFAULT_PLACEBOS,
-        periods_per_year: float = 252.0,
+        periods_per_year: float = 365.0,
         seed: int = 42,
     ) -> None:
         self._placebo_count = max(10, int(placebo_count))
@@ -28,6 +28,7 @@ class PlaceboTestRunner:
         strategy_returns: Sequence[float],
         market_returns: Optional[Sequence[float]] = None,
         positions: Optional[Sequence[float]] = None,
+        periods_per_year: Optional[float] = None,
     ) -> PlaceboTestResult:
         """Run structure-preserving placebo permutations and compute empirical p-value."""
         strat_arr = np.asarray(strategy_returns, dtype=np.float64)
@@ -39,7 +40,12 @@ class PlaceboTestRunner:
                 note=f"Placebo testing requires at least 8 return observations (got {n}).",
             )
 
-        ann = math.sqrt(self._periods_per_year)
+        effective_ppy = (
+            float(periods_per_year)
+            if periods_per_year is not None and periods_per_year > 0.0
+            else self._periods_per_year
+        )
+        ann = math.sqrt(effective_ppy)
         observed_sr = self._sharpe(strat_arr, ann)
         rng = np.random.default_rng(self._seed)
 
@@ -47,6 +53,9 @@ class PlaceboTestRunner:
             mkt = np.asarray(market_returns, dtype=np.float64)
             pos = np.asarray(positions, dtype=np.float64)
             if mkt.size == pos.size == n and mkt.size >= 8 and np.all(np.isfinite(mkt)) and np.all(np.isfinite(pos)):
+                # Compare unshifted and shifted exposures on the same gross return basis
+                # so rounding/fee offsets cannot fabricate timing alpha for constant exposure.
+                observed_sr = self._sharpe(pos * mkt, ann)
                 placebo_sharpes = self._circular_shift_placebos(mkt, pos, rng, ann)
                 method = "circular signal-shift"
             else:
@@ -56,8 +65,9 @@ class PlaceboTestRunner:
             placebo_sharpes = self._block_sign_flip_placebos(strat_arr, rng, ann)
             method = "block sign-flip"
 
-        ge_count = int(np.sum(placebo_sharpes >= observed_sr))
-        outperformed = int(np.sum(observed_sr > placebo_sharpes))
+        tol = 1e-9
+        ge_count = int(np.sum(placebo_sharpes >= observed_sr - tol))
+        outperformed = int(np.sum(observed_sr > placebo_sharpes + tol))
         empirical_p = float(ge_count + 1) / float(self._placebo_count + 1)
 
         return PlaceboTestResult(

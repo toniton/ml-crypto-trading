@@ -17,6 +17,7 @@ from src.database.repositories.providers.postgres_promotion_repository import (
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.server.services.promotion_policy import PromotionPolicy
 from src.server.services.promotion_policy_service import PromotionPolicyService
+from src.server.services.research_report_service import ResearchReportService
 
 
 class SimulationReportService(ApplicationLoggingMixin):
@@ -25,10 +26,12 @@ class SimulationReportService(ApplicationLoggingMixin):
             db_manager: DatabaseManager,
             policy: Optional[PromotionPolicy] = None,
             policy_service: Optional[PromotionPolicyService] = None,
+            research_report_service: Optional[ResearchReportService] = None,
     ) -> None:
         self._db_manager = db_manager
         self._policy = policy or PromotionPolicy()
         self._policy_service = policy_service
+        self._research_report_service = research_report_service
 
     def _get_policy(self) -> PromotionPolicy:
         if self._policy_service is not None:
@@ -66,10 +69,29 @@ class SimulationReportService(ApplicationLoggingMixin):
             summary.baseline_return_diff_pct = round(summary.net_return_pct - baseline_summary.net_return_pct, 4)
 
         active_policy = self._get_policy()
+        research_report = None
+        if (
+            active_policy.require_statistical_validation
+            and self._research_report_service is not None
+        ):
+            mkt_spec = run.get("market_data_spec")
+            ticker_for_report = (
+                str(mkt_spec.get("ticker_symbol") or "")
+                if isinstance(mkt_spec, dict)
+                else ""
+            )
+            if ticker_for_report:
+                research_report = self._research_report_service.build_report(
+                    ticker_symbol=ticker_for_report,
+                    experiment_id=run["experiment_id"],
+                    commit_hash=run.get("candidate_commit"),
+                    candidate_id=run.get("candidate_id"),
+                )
         gate_b_result = active_policy.evaluate_gate_b(
             metrics=summary.model_dump(mode="json"),
             baseline_metrics=baseline_summary.model_dump(mode="json") if baseline_summary else None,
             operational_diagnostics=operational_diagnostics,
+            research_report=research_report,
         )
 
         config_hash = run.get("config_hash") or hashlib.sha256(
@@ -114,6 +136,8 @@ class SimulationReportService(ApplicationLoggingMixin):
                 "policy_snapshot": active_policy.to_config().model_dump(mode="json"),
             },
         }
+        if research_report is not None:
+            report_payload["research_report"] = research_report.model_dump(mode="json")
 
         report_id = f"rep_{uuid.uuid4().hex[:12]}"
         with self._db_manager.get_unit_of_work() as uow:

@@ -21,14 +21,14 @@ class CapitalSensitivityService:
     def __init__(
         self,
         impact_model: Optional[MarketImpactSlippageModel] = None,
-        periods_per_year: float = 252.0,
+        periods_per_year: float = 365.0,
         target_sharpe_floor: float = 0.5,
     ) -> None:
         self._impact_model = impact_model or MarketImpactSlippageModel()
         self._periods_per_year = float(periods_per_year)
         self._target_sharpe_floor = float(target_sharpe_floor)
 
-    def evaluate(
+    def evaluate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         ticker_symbol: str,
         trades: Sequence[Trade],
@@ -36,6 +36,8 @@ class CapitalSensitivityService:
         avg_bar_notional_volume: float = DEFAULT_BAR_NOTIONAL_VOLUME,
         avg_volatility: float = 0.015,
         capital_tiers: Sequence[float] = DEFAULT_CAPITAL_TIERS,
+        periods_per_year: Optional[float] = None,
+        liquidity_source_note: Optional[str] = None,
     ) -> CapitalCapacityReport:
         """Estimate capacity-adjusted performance across capital sizes."""
         if not trades:
@@ -47,7 +49,12 @@ class CapitalSensitivityService:
 
         base_cap = max(1.0, float(base_initial_balance))
         bar_vol = max(1.0, float(avg_bar_notional_volume))
-        ann = math.sqrt(self._periods_per_year)
+        effective_ppy = (
+            float(periods_per_year)
+            if periods_per_year is not None and periods_per_year > 0.0
+            else self._periods_per_year
+        )
+        ann = math.sqrt(effective_ppy)
 
         tiers: list[CapitalTierMetrics] = []
         max_practical: Optional[float] = None
@@ -126,6 +133,8 @@ class CapitalSensitivityService:
             f"Modeled against average bar notional volume ${bar_vol:,.0f} "
             f"(max {self._impact_model.max_participation_rate * 100:.1f}% participation per fill)."
         ]
+        if liquidity_source_note:
+            notes.append(liquidity_source_note)
         if max_practical is None:
             notes.append("Strategy did not meet target Sharpe floor at any tested capital tier.")
 
