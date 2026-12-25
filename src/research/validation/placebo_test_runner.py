@@ -16,7 +16,7 @@ class PlaceboTestRunner:
     def __init__(
         self,
         placebo_count: int = DEFAULT_PLACEBOS,
-        periods_per_year: float = 252.0,
+        periods_per_year: float = 365.0,
         seed: int = 42,
     ) -> None:
         self._placebo_count = max(10, int(placebo_count))

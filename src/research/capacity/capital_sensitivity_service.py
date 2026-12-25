@@ -21,7 +21,7 @@ class CapitalSensitivityService:
     def __init__(
         self,
         impact_model: Optional[MarketImpactSlippageModel] = None,
-        periods_per_year: float = 252.0,
+        periods_per_year: float = 365.0,
         target_sharpe_floor: float = 0.5,
     ) -> None:
         self._impact_model = impact_model or MarketImpactSlippageModel()

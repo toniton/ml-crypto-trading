@@ -25,7 +25,7 @@ class StatisticalValidationService:
 
     def __init__(
         self,
-        periods_per_year: float = 252.0,
+        periods_per_year: float = 365.0,
         placebo_count: int = PlaceboTestRunner.DEFAULT_PLACEBOS,
         bootstrap_samples: int = ReturnSeriesInference.DEFAULT_BOOTSTRAP_SAMPLES,
         seed: int = 42,

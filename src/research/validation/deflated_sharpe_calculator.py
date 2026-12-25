@@ -16,7 +16,7 @@ class DeflatedSharpeCalculator:
 
     SIGNIFICANCE_THRESHOLD = 0.95
 
-    def __init__(self, periods_per_year: float = 252.0) -> None:
+    def __init__(self, periods_per_year: float = 365.0) -> None:
         self._periods_per_year = float(periods_per_year)
         self._normal = NormalDist()
 

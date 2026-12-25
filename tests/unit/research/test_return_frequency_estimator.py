@@ -78,9 +78,9 @@ class TestReturnFrequencyEstimator:
         ) == pytest.approx(8766.0, rel=1e-3)
 
     def test_falls_back_when_insufficient_timestamps(self) -> None:
-        assert ReturnFrequencyEstimator.estimate_from_timestamps([1000.0]) == 252.0
-        assert ReturnFrequencyEstimator.estimate_from_timestamps([]) == 252.0
-        assert ReturnFrequencyEstimator.estimate_from_trades([]) == 252.0
+        assert ReturnFrequencyEstimator.estimate_from_timestamps([1000.0]) == 365.0
+        assert ReturnFrequencyEstimator.estimate_from_timestamps([]) == 365.0
+        assert ReturnFrequencyEstimator.estimate_from_trades([]) == 365.0
 
     def test_estimates_trade_frequency_from_irregular_trades(self) -> None:
         base = 1_700_000_000.0
@@ -110,8 +110,9 @@ class TestReturnFrequencyEstimator:
             returns, periods_per_year=8766.0
         )
 
+        assert inf_default.periods_per_year == pytest.approx(365.0)
         assert inf_hourly.periods_per_year == pytest.approx(8766.0)
-        expected_ratio = math.sqrt(8766.0 / 252.0)
+        expected_ratio = math.sqrt(8766.0 / 365.0)
         assert inf_hourly.sharpe_ratio / inf_default.sharpe_ratio == pytest.approx(
             expected_ratio, rel=1e-3
         )

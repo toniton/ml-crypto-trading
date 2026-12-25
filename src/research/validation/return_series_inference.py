@@ -12,7 +12,7 @@ class ReturnSeriesInference:
     """Autocorrelation- and non-normality-aware statistical inference on return series."""
 
     DEFAULT_BOOTSTRAP_SAMPLES = 400
-    DEFAULT_ANNUALIZATION_FACTOR = 252.0
+    DEFAULT_ANNUALIZATION_FACTOR = 365.0
     MIN_OBSERVATIONS = 5
 
     def __init__(

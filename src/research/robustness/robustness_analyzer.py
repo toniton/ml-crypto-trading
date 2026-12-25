@@ -16,7 +16,7 @@ class RobustnessAnalyzer:
     DEFAULT_COST_MULTIPLIERS = (1.0, 1.5, 2.0, 3.0)
     REGIME_CONCENTRATION_WARNING_PCT = 80.0
 
-    def __init__(self, periods_per_year: float = 252.0) -> None:
+    def __init__(self, periods_per_year: float = 365.0) -> None:
         self._periods_per_year = float(periods_per_year)
 
     def analyze(
