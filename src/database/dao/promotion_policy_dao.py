@@ -27,6 +27,12 @@ class PromotionPolicyDao(SqlAlchemyDatabaseManager.BaseTableModel):
     min_return_vs_baseline_pct = Column(Float, nullable=False, default=0.0)
     require_telemetry = Column(Boolean, nullable=False, default=True)
     max_runtime_errors = Column(Integer, nullable=False, default=0)
+    require_statistical_validation = Column(Boolean, nullable=False, default=False)
+    min_effective_sample_size = Column(Float, nullable=False, default=30.0)
+    min_deflated_sharpe_ratio = Column(Float, nullable=False, default=0.95)
+    max_pbo = Column(Float, nullable=False, default=0.50)
+    max_placebo_p_value = Column(Float, nullable=False, default=0.05)
+    min_break_even_cost_multiplier = Column(Float, nullable=False, default=1.5)
     updated_by = Column(String(64), nullable=False, default="system")
     created_at = Column(
         DateTime(timezone=True),

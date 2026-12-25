@@ -59,6 +59,12 @@ class PromotionPolicyConfig(BaseModel):
     min_return_vs_baseline_pct: float = 0.0
     require_telemetry: bool = True
     max_runtime_errors: int = Field(default=0, ge=0)
+    require_statistical_validation: bool = False
+    min_effective_sample_size: float = Field(default=30.0, ge=0.0)
+    min_deflated_sharpe_ratio: float = Field(default=0.95, ge=0.0, le=1.0)
+    max_pbo: float = Field(default=0.50, ge=0.0, le=1.0)
+    max_placebo_p_value: float = Field(default=0.05, ge=0.0, le=1.0)
+    min_break_even_cost_multiplier: float = Field(default=1.5, ge=0.0)
     updated_by: Optional[str] = None
     updated_at: Optional[datetime] = None
 
@@ -77,6 +83,12 @@ class UpdatePromotionPolicyRequest(BaseModel):
     min_return_vs_baseline_pct: Optional[float] = None
     require_telemetry: Optional[bool] = None
     max_runtime_errors: Optional[int] = Field(default=None, ge=0)
+    require_statistical_validation: Optional[bool] = None
+    min_effective_sample_size: Optional[float] = Field(default=None, ge=0.0)
+    min_deflated_sharpe_ratio: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    max_pbo: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    max_placebo_p_value: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    min_break_even_cost_multiplier: Optional[float] = Field(default=None, ge=0.0)
     actor: str = "operator"
 
 

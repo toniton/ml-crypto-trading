@@ -18,7 +18,10 @@ from api.interfaces.market_data import MarketData
 from api.interfaces.timeframe import Timeframe
 from src.backtest.backtest_data_loader import HistoricalDataPoint
 from src.backtest.data.backtest_data_set import BacktestDataSet
-from src.backtest.data.backtest_data_source_resolver import BacktestDataSourceResolver
+from src.backtest.data.backtest_data_source_resolver import (
+    BacktestDataSourceResolver,
+    HoldoutGuardedDataSource,
+)
 from src.backtest.data.csv_backtest_data_source import CsvBacktestDataSource
 from src.backtest.data.recorded_market_data_source import RecordedMarketDataSource
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
@@ -183,7 +186,8 @@ class TestBacktestDataSourceVenueGuard:
                 source_id=metadata.id,
             )
         )
-        assert isinstance(source, CsvBacktestDataSource)
+        assert isinstance(source, HoldoutGuardedDataSource)
+        assert isinstance(source.inner, CsvBacktestDataSource)
 
         with pytest.raises(DatasetIntegrityError, match="Cross-venue"):
             resolver.resolve(

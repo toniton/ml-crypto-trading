@@ -29,6 +29,7 @@ from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.server.services.canonical_config import CanonicalConfigService
 from src.server.services.promotion_policy import PromotionPolicy
 from src.server.services.promotion_policy_service import PromotionPolicyService
+from src.server.services.research_report_service import ResearchReportService
 from src.server.services.simulation_report_service import SimulationReportService
 from src.simulation.simulated_account import SimulatedAccount
 from src.simulation.simulated_rest_manager import SimulatedRestManager
@@ -61,6 +62,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
             policy: Optional[PromotionPolicy] = None,
             market_data_provider: Optional[Any] = None,
             policy_service: Optional[PromotionPolicyService] = None,
+            research_report_service: Optional[ResearchReportService] = None,
     ) -> None:
         self._db_manager = db_manager
         self._report_service = report_service
@@ -68,6 +70,7 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         self._policy = policy or PromotionPolicy()
         self._policy_service = policy_service
         self._market_data_provider = market_data_provider
+        self._research_report_service = research_report_service
 
         self._lock = threading.Lock()
         self._cancellation_events: dict[str, threading.Event] = {}
@@ -106,11 +109,25 @@ class SimulationOrchestrator(ApplicationLoggingMixin):
         CanonicalConfigService.validate_commit_hash(candidate_commit)
 
         active_policy = self._get_policy()
+        research_report = None
+        if (
+            active_policy.require_statistical_validation
+            and self._research_report_service is not None
+        ):
+            ticker_for_report = str(experiment.get("ticker_symbol") or "")
+            if ticker_for_report:
+                research_report = self._research_report_service.build_report(
+                    ticker_symbol=ticker_for_report,
+                    experiment_id=req.experiment_id,
+                    commit_hash=candidate_commit,
+                    candidate_id=req.candidate_id,
+                )
         gate_a = active_policy.evaluate_gate_a(
             candidate=candidate,
             experiment=experiment,
             base_commit=candidate_commit,
             run_bindings=experiment.get("run_bindings", []),
+            research_report=research_report,
         )
         gate_a_overridden = False
         bypassed_gate_a_checks: list[str] = []
