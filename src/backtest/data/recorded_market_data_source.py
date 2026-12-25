@@ -9,6 +9,7 @@ from src.backtest.backtest_data_loader import HistoricalDataPoint
 from src.backtest.data.backtest_data_set import BacktestDataSet
 from src.core.interfaces.data_source import DataSource
 from src.recorder.market_data_store import MarketDataStore
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityGuard
 
 
 class RecordedMarketDataSource(DataSource[BacktestRequest, BacktestDataSet]):
@@ -16,6 +17,19 @@ class RecordedMarketDataSource(DataSource[BacktestRequest, BacktestDataSet]):
         self._store = store
 
     def load(self, request: BacktestRequest) -> BacktestDataSet:
+        store_venue = self._store.venue_for(request.ticker_symbol)
+        requested_exchange = (
+            request.data_source.exchange.strip().upper()
+            if request.data_source.exchange and request.data_source.exchange.strip()
+            else None
+        )
+        if store_venue is not None and requested_exchange is not None:
+            DatasetIntegrityGuard.validate_same_venue(store_venue, requested_exchange)
+        dataset_exchange = store_venue or requested_exchange
+        DatasetIntegrityGuard.validate_same_venue(
+            dataset_exchange, request.expected_exchange
+        )
+
         all_items = self._store.observations(request.ticker_symbol)
         if not all_items:
             raise ValueError(
@@ -80,4 +94,5 @@ class RecordedMarketDataSource(DataSource[BacktestRequest, BacktestDataSet]):
                 max(data_point.timestamp for data_point in data_points), tz=timezone.utc
             ),
             data_points=data_points,
+            exchange=dataset_exchange,
         )

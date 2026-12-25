@@ -155,6 +155,7 @@ class MarketDataBackfillService(ApplicationLoggingMixin):
         if effective_max_records <= 0:
             return 0
 
+        self._store.set_ticker_venue(asset.ticker_symbol, asset.exchange.value)
         step_seconds = TIMEFRAME_SECONDS.get(asset.candles_timeframe, 60)
         ranges = self._resolve_backfill_ranges(asset.ticker_symbol, end_epoch, step_seconds)
         inserted = 0
@@ -222,7 +223,11 @@ class MarketDataBackfillService(ApplicationLoggingMixin):
                 if inserted >= remaining_records:
                     break
                 if start_epoch <= candle.start_time <= end_epoch:
-                    if self._store.record_if_absent(asset.ticker_symbol, _candle_to_market_data(candle)):
+                    if self._store.record_if_absent(
+                            asset.ticker_symbol,
+                            _candle_to_market_data(candle),
+                            venue=asset.exchange.value,
+                    ):
                         inserted += 1
 
             oldest_candle_ts = ordered[0].start_time

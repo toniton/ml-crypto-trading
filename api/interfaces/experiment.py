@@ -12,6 +12,7 @@ from api.interfaces.backtest_run_spec import (
     BacktestPeriodSpec,
 )
 from api.interfaces.walk_forward import WalkForwardWindowSpec
+from src.research.governance.models import ExperimentBudget
 
 
 class ExperimentStatus(str, Enum):
@@ -76,6 +77,10 @@ class ExperimentSpec(BaseModel):
     control_policy: ControlPolicySpec = Field(default_factory=ControlPolicySpec)
     candidates: list[ExperimentCandidate] = Field(default_factory=list)
     triggered_by: Optional[dict[str, Any]] = None
+    campaign_id: Optional[str] = None
+    hypothesis: Optional[str] = None
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    budget: Optional[ExperimentBudget] = None
 
 
 class CandidateRunBinding(BaseModel):
@@ -138,6 +143,10 @@ class CreateExperimentRequest(BaseModel):
     control_policy: ControlPolicySpec = Field(default_factory=ControlPolicySpec)
     source_commit_hash: Optional[str] = None
     triggered_by: Optional[dict[str, Any]] = None
+    campaign_id: Optional[str] = None
+    hypothesis: Optional[str] = None
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    budget: Optional[ExperimentBudget] = None
 
 
 class StartExperimentRequest(BaseModel):

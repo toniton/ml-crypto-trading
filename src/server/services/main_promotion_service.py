@@ -532,4 +532,5 @@ class MainPromotionService(ApplicationLoggingMixin):
             metrics=summary,
             baseline_metrics=baseline_metrics,
             operational_diagnostics=diagnostics,
+            research_report=payload.get("research_report"),
         )

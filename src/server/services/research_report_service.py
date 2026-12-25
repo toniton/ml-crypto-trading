@@ -28,6 +28,7 @@ from src.database.repositories.providers.postgres_trade_repository import (
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.research.capacity.capital_sensitivity_service import CapitalSensitivityService
 from src.research.capacity.market_liquidity_estimator import MarketLiquidityEstimator
+from src.research.governance import CampaignTrialLedger
 from src.research.robustness.robustness_analyzer import RobustnessAnalyzer
 from src.research.validation.return_frequency_estimator import (
     ReturnFrequencyEstimator,
@@ -51,6 +52,9 @@ class LoadedBacktestEvidence:
     trial_matrix: Optional[list[list[float]]]
     raw_trials: int
     validated_commit: Optional[str]
+    campaign_id: Optional[str] = None
+    total_campaign_trials: Optional[int] = None
+    failed_or_cancelled_trials: int = 0
 
 
 class ResearchReportService(ApplicationLoggingMixin):
@@ -144,6 +148,9 @@ class ResearchReportService(ApplicationLoggingMixin):
             market_returns=extracted.market_returns,
             positions=extracted.positions,
             selected_candidate_id=evidence.selected_candidate_id,
+            campaign_id=evidence.campaign_id,
+            total_campaign_trials=evidence.total_campaign_trials,
+            failed_or_cancelled_trials=evidence.failed_or_cancelled_trials,
         )
         initial_balance = float(primary_result.initial_balance)
         robustness = self._robustness.analyze(
@@ -284,13 +291,15 @@ class ResearchReportService(ApplicationLoggingMixin):
             raw_trials = 1
             validated_commit: Optional[str] = None
             exp_report: dict[str, object] = {}
+            campaign_id: Optional[str] = None
+            all_experiments = exp_repo.list_experiments(limit=self.SESSION_SCAN_LIMIT)
 
             exp = None
             if experiment_id:
                 exp = exp_repo.get_experiment(experiment_id)
             else:
                 exps = [
-                    e for e in exp_repo.list_experiments(limit=self.SESSION_SCAN_LIMIT)
+                    e for e in all_experiments
                     if (
                         self._tickers_match(e.get("ticker_symbol"), ticker_symbol)
                         and e.get("status") == "COMPLETED"
@@ -305,6 +314,9 @@ class ResearchReportService(ApplicationLoggingMixin):
                 and self._commit_matches(exp.get("base_commit_hash"), strict_commit)
             ):
                 validated_commit = exp.get("base_commit_hash")
+                raw_spec = exp.get("spec")
+                if isinstance(raw_spec, dict) and isinstance(raw_spec.get("campaign_id"), str):
+                    campaign_id = raw_spec["campaign_id"].strip() or None
                 raw_report = exp.get("report")
                 if isinstance(raw_report, dict):
                     exp_report = raw_report
@@ -318,6 +330,17 @@ class ResearchReportService(ApplicationLoggingMixin):
                             raw_cid = binding.get("candidate_id")
                             cid = str(raw_cid) if raw_cid else None
                             candidates.append((cid, res))
+
+            ledger_summary = CampaignTrialLedger.summarize_experiments(
+                experiments=all_experiments,
+                ticker_symbol=ticker_symbol,
+                campaign_id=campaign_id,
+            )
+            effective_raw_trials = max(
+                raw_trials,
+                len(candidates),
+                ledger_summary.total_attempted_trials,
+            )
 
             if not candidates and not experiment_id and not candidate_id:
                 sessions = bt_repo.list_sessions(limit=self.SESSION_SCAN_LIMIT)
@@ -338,8 +361,11 @@ class ResearchReportService(ApplicationLoggingMixin):
                 primary_result=None,
                 selected_candidate_id=candidate_id,
                 trial_matrix=None,
-                raw_trials=1,
+                raw_trials=effective_raw_trials,
                 validated_commit=validated_commit,
+                campaign_id=campaign_id,
+                total_campaign_trials=ledger_summary.total_attempted_trials or None,
+                failed_or_cancelled_trials=ledger_summary.failed_or_cancelled_trials,
             )
 
         selected_cid, primary = self._select_primary_candidate(
@@ -352,8 +378,11 @@ class ResearchReportService(ApplicationLoggingMixin):
                 primary_result=None,
                 selected_candidate_id=selected_cid,
                 trial_matrix=None,
-                raw_trials=max(raw_trials, len(candidates)),
+                raw_trials=effective_raw_trials,
                 validated_commit=validated_commit,
+                campaign_id=campaign_id,
+                total_campaign_trials=ledger_summary.total_attempted_trials or None,
+                failed_or_cancelled_trials=ledger_summary.failed_or_cancelled_trials,
             )
 
         trial_matrix = self._build_trial_matrix([res for _, res in candidates])
@@ -361,8 +390,11 @@ class ResearchReportService(ApplicationLoggingMixin):
             primary_result=primary,
             selected_candidate_id=selected_cid,
             trial_matrix=trial_matrix,
-            raw_trials=max(raw_trials, len(candidates)),
+            raw_trials=effective_raw_trials,
             validated_commit=validated_commit,
+            campaign_id=campaign_id,
+            total_campaign_trials=ledger_summary.total_attempted_trials or None,
+            failed_or_cancelled_trials=ledger_summary.failed_or_cancelled_trials,
         )
 
     @classmethod
