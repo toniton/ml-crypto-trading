@@ -1,11 +1,12 @@
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from src.core.interfaces.database_manager import DatabaseManager
 from src.database.repositories.providers.postgres_trading_decision_repository import (
     PostgresTradingDecisionRepository,
 )
+from src.server.i18n.api_error import LocalizedHttpException
 
 
 def create_decision_router(database_manager: DatabaseManager) -> APIRouter:
@@ -41,9 +42,11 @@ def create_decision_router(database_manager: DatabaseManager) -> APIRouter:
             repo = uow.get_repository(PostgresTradingDecisionRepository)
             decision = repo.get_by_order_id(order_id)
             if not decision:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="DECISION_FOR_ORDER_NOT_FOUND",
                     detail=f"No trading decision found for order '{order_id}'",
+                    error_params={"order_id": order_id},
                 )
             return decision.to_dict()
 
@@ -56,9 +59,11 @@ def create_decision_router(database_manager: DatabaseManager) -> APIRouter:
                 # Also try finding by order ID as a convenient fallback
                 decision = repo.get_by_order_id(decision_id)
             if not decision:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="DECISION_NOT_FOUND",
                     detail=f"Trading decision '{decision_id}' not found",
+                    error_params={"decision_id": decision_id},
                 )
             return decision.to_dict()
 

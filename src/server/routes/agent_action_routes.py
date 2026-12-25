@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Callable, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, status
 from pydantic import BaseModel, Field
 
 from src.agent.actions.models import (
@@ -21,6 +21,7 @@ from src.events.agent_events import (
     with_metadata,
 )
 from src.server.agent_event_projector import AgentEventProjector
+from src.server.i18n.api_error import LocalizedHttpException
 
 
 class PlanActionRequest(BaseModel):
@@ -83,9 +84,11 @@ def create_agent_action_router(
     async def get_action_endpoint(action_id: str):
         action = projector.get_action(action_id)
         if not action:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="AGENT_ACTION_NOT_FOUND",
                 detail=f"Agent action '{action_id}' not found.",
+                error_params={"action_id": action_id},
             )
         return action
 
@@ -99,17 +102,20 @@ def create_agent_action_router(
     async def get_approval_endpoint(approval_id: str):
         approval = projector.get_approval(approval_id)
         if not approval:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="APPROVAL_REQUEST_NOT_FOUND",
                 detail=f"Approval request '{approval_id}' not found.",
+                error_params={"approval_id": approval_id},
             )
         return approval
 
     @router.post("/approvals/{approval_id}/decision", status_code=status.HTTP_202_ACCEPTED)
     async def decide_approval_endpoint(approval_id: str, payload: ApprovalDecisionRequest):
         if payload.action.lower() not in ("approve", "reject"):
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                error_code="INVALID_APPROVAL_ACTION",
                 detail="Action must be 'approve' or 'reject'.",
             )
         request_id = uuid.uuid4()
@@ -131,17 +137,20 @@ def create_agent_action_router(
     async def compare_backtest_endpoint(payload: BacktestComparisonAction):
         # Deprecated synchronous diagnostic RPC; retained until consumers are migrated.
         if compare_backtest is None:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                error_code="BACKTEST_COMPARISON_UNAVAILABLE",
                 detail="Backtest comparison is not configured.",
             )
         try:
             result = compare_backtest(payload)
             return result.model_dump(mode="json")
         except Exception as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="BACKTEST_DRIFT_COMPARISON_FAILED",
                 detail=f"Failed to compare backtest drift: {exc}",
+                error_params={"reason": str(exc)},
             ) from exc
 
     return router

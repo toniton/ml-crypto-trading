@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, status
 
 from api.interfaces.retention import RunRequest, UpdatePolicyRequest
 from src.retention.manager import (
@@ -10,6 +10,7 @@ from src.retention.manager import (
     RetentionManager,
     RetentionRunAlreadyInProgress,
 )
+from src.server.i18n.api_error import LocalizedHttpException
 
 
 class RetentionRouterFactory:
@@ -37,9 +38,11 @@ class RetentionRouterFactory:
         async def get_run(run_id: str):
             run = await asyncio.to_thread(retention_manager.get_run, run_id)
             if run is None:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="RETENTION_RUN_NOT_FOUND",
                     detail=f"Retention run '{run_id}' not found.",
+                    error_params={"run_id": run_id},
                 )
             return run
 
@@ -48,24 +51,29 @@ class RetentionRouterFactory:
             try:
                 return await asyncio.to_thread(retention_manager.preview)
             except RetentionRunAlreadyInProgress as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="RETENTION_RUN_IN_PROGRESS",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @router.post("/run")
         async def execute_run(req_body: RunRequest):
             if not req_body.confirm:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="RETENTION_CONFIRMATION_REQUIRED",
                     detail="Explicit confirmation is required to execute a retention run.",
                 )
             try:
                 return await asyncio.to_thread(retention_manager.execute, "api")
             except RetentionRunAlreadyInProgress as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="RETENTION_RUN_IN_PROGRESS",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @router.patch("/policies/{policy_id}")
@@ -81,19 +89,25 @@ class RetentionRouterFactory:
                     confirm=req_body.confirm,
                 )
             except KeyError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="RETENTION_POLICY_NOT_FOUND",
                     detail=f"Retention policy '{policy_id}' not found.",
+                    error_params={"policy_id": policy_id},
                 ) from exc
             except RetentionConfirmationRequired as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="RETENTION_CONFIRMATION_REQUIRED",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
             except ValueError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="RETENTION_INVALID_POLICY",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         return router

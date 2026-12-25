@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 from pydantic import BaseModel, Field
 
 from src.entities.llm_token_budget import (
@@ -12,6 +12,7 @@ from src.entities.llm_token_budget import (
     PolicyMode,
 )
 from src.llm.llm_runtime_manager import LlmRuntimeManager
+from src.server.i18n.api_error import LocalizedHttpException
 
 
 class SetActiveModelRequest(BaseModel):
@@ -83,14 +84,18 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
             result = llm_manager.switch_active_model(req.model_id)
             return result
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="LLM_INVALID_REQUEST",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
         except Exception as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="LLM_ACTIVATE_FAILED",
                 detail=f"Failed to activate model '{req.model_id}': {exc}",
+                error_params={"model_id": req.model_id, "reason": str(exc)},
             ) from exc
 
     @router.post("/credentials")
@@ -106,14 +111,18 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
                 "status": "saved",
             }
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="LLM_INVALID_REQUEST",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
         except Exception as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="LLM_CREDENTIALS_SAVE_FAILED",
                 detail=f"Failed to save credentials for '{req.model_id}': {exc}",
+                error_params={"model_id": req.model_id, "reason": str(exc)},
             ) from exc
 
     @router.delete("/credentials/{model_id}")
@@ -131,9 +140,11 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
             models = llm_manager.list_models_status()
             target = next((m for m in models if m["id"] == req.model_id), None)
             if not target:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="LLM_MODEL_NOT_FOUND",
                     detail=f"Model '{req.model_id}' not found.",
+                    error_params={"model_id": req.model_id},
                 )
             return {
                 "model_id": req.model_id,
@@ -141,20 +152,23 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
                 "status": "connected",
                 "message": f"Successfully validated configuration for {target['name']}.",
             }
-        except HTTPException:
+        except LocalizedHttpException:
             raise
         except Exception as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="LLM_CONNECTION_TEST_FAILED",
                 detail=f"Connection test failed for '{req.model_id}': {exc}",
+                error_params={"model_id": req.model_id, "reason": str(exc)},
             ) from exc
 
     @router.get("/budgets")
     async def list_budgets_endpoint():
         budget_mgr = llm_manager.budget_manager
         if budget_mgr is None:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                error_code="LLM_BUDGET_MANAGER_UNAVAILABLE",
                 detail="LLM budget manager is not configured.",
             )
         return budget_mgr.list_budgets_status()
@@ -163,8 +177,9 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
     async def upsert_budget_endpoint(model_id: str, req: UpsertBudgetRequest):
         budget_mgr = llm_manager.budget_manager
         if budget_mgr is None:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                error_code="LLM_BUDGET_MANAGER_UNAVAILABLE",
                 detail="LLM budget manager is not configured.",
             )
         try:
@@ -175,17 +190,20 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
                 "budget": updated,
             }
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="LLM_BUDGET_NOT_FOUND",
                 detail=str(exc),
+                error_params={"model_id": model_id, "reason": str(exc)},
             ) from exc
 
     @router.delete("/budgets/{model_id}")
     async def delete_budget_endpoint(model_id: str):
         budget_mgr = llm_manager.budget_manager
         if budget_mgr is None:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                error_code="LLM_BUDGET_MANAGER_UNAVAILABLE",
                 detail="LLM budget manager is not configured.",
             )
         deleted = budget_mgr.delete_budget(model_id)
@@ -203,8 +221,9 @@ def create_llm_router(llm_manager: LlmRuntimeManager) -> APIRouter:
     ):
         budget_mgr = llm_manager.budget_manager
         if budget_mgr is None:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                error_code="LLM_BUDGET_MANAGER_UNAVAILABLE",
                 detail="LLM budget manager is not configured.",
             )
         return budget_mgr.get_usage_report(days=days, model_id=model_id)

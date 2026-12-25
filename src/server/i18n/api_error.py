@@ -15,7 +15,7 @@ class LocalizedHttpException(HTTPException):
         self,
         status_code: int,
         error_code: str,
-        detail: str,
+        detail: str | dict | list,
         error_params: Optional[dict[str, ErrorParamValue]] = None,
     ) -> None:
         super().__init__(status_code=status_code, detail=detail)

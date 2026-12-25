@@ -475,9 +475,11 @@ class ChatApp:
                 start_dt = datetime.fromisoformat(start) if start else now - timedelta(days=30)
                 end_dt = datetime.fromisoformat(end) if end else now
             except ValueError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="INVALID_DATE_FORMAT",
                     detail=f"Invalid date format: {exc}",
+                    error_params={"reason": str(exc)},
                 ) from exc
 
             if start_dt.tzinfo is None:
@@ -486,8 +488,9 @@ class ChatApp:
                 end_dt = end_dt.replace(tzinfo=timezone.utc)
 
             if start_dt > end_dt:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="INVALID_DATE_RANGE",
                     detail="'start' date must be before or equal to 'end' date.",
                 )
 
@@ -509,9 +512,11 @@ class ChatApp:
                 start_dt = datetime.fromisoformat(start) if start else now - timedelta(days=30)
                 end_dt = datetime.fromisoformat(end) if end else now
             except ValueError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="INVALID_DATE_FORMAT",
                     detail=f"Invalid date format: {exc}",
+                    error_params={"reason": str(exc)},
                 ) from exc
 
             if start_dt.tzinfo is None:
@@ -520,8 +525,9 @@ class ChatApp:
                 end_dt = end_dt.replace(tzinfo=timezone.utc)
 
             if start_dt > end_dt:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="INVALID_DATE_RANGE",
                     detail="'start' date must be before or equal to 'end' date.",
                 )
 
@@ -747,9 +753,11 @@ class ChatApp:
                     author=payload.author or "user",
                 )
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="BACKTEST_BRANCH_CREATE_FAILED",
                     detail=f"Failed to create backtest branch: {exc}",
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @app.get("/api/v1/backtests/branches/{branch_id}")
@@ -757,9 +765,11 @@ class ChatApp:
             try:
                 return await asyncio.to_thread(backtest_branch_service.get_branch, branch_id=branch_id)
             except InvalidReferenceError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="BACKTEST_BRANCH_NOT_FOUND",
                     detail=f"Backtest branch '{branch_id}' not found.",
+                    error_params={"branch_id": branch_id},
                 ) from exc
 
         @app.delete("/api/v1/backtests/branches/{branch_id}")
@@ -768,9 +778,11 @@ class ChatApp:
                 deleted = await asyncio.to_thread(backtest_branch_service.delete_branch, branch_id=branch_id)
                 return {"branch_id": branch_id, "deleted": deleted}
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="BACKTEST_BRANCH_DELETE_FAILED",
                     detail=str(exc),
+                    error_params={"branch_id": branch_id, "reason": str(exc)},
                 ) from exc
 
         @app.get("/api/v1/backtests/branches/{branch_id}/configuration")
@@ -782,9 +794,11 @@ class ChatApp:
                     commit_hash=commit_hash,
                 )
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="CONFIG_LOAD_FAILED",
                     detail=f"Failed to load configuration: {exc}",
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @app.put("/api/v1/backtests/branches/{branch_id}/configuration/assets/{asset_symbol}")
@@ -803,9 +817,11 @@ class ChatApp:
                     message=payload.message,
                 )
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="CONFIG_VALIDATION_FAILED",
                     detail=f"Configuration validation failed: {exc}",
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @app.post("/api/v1/backtests/branches/{branch_id}/merge-preview")
@@ -824,9 +840,11 @@ class ChatApp:
                 )
                 return preview.model_dump()
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="VCS_MERGE_PREVIEW_FAILED",
                     detail=f"Failed to preview merge: {exc}",
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @app.post("/api/v1/backtests/branches/{branch_id}/merge")
@@ -847,14 +865,18 @@ class ChatApp:
                 )
                 return result.model_dump()
             except VcsError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="VCS_MERGE_CONFLICT",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="VCS_MERGE_FAILED",
                     detail=f"Merge execution failed: {exc}",
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @app.get("/api/v1/backtests")
@@ -892,14 +914,18 @@ class ChatApp:
                     "started_at": session.started_at.isoformat() if session.started_at else None,
                 }
             except ValueError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="BACKTEST_INVALID_REQUEST",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    error_code="BACKTEST_START_FAILED",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @app.get("/api/v1/backtests/datasets")
@@ -923,14 +949,18 @@ class ChatApp:
                 )
                 return metadata.to_dict()
             except DatasetValidationError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="DATASET_VALIDATION_FAILED",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="DATASET_PROCESS_FAILED",
                     detail=f"Failed to process CSV dataset: {exc}",
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @app.get("/api/v1/backtests/datasets/{dataset_id}")
@@ -938,9 +968,11 @@ class ChatApp:
             ds_srv: DatasetService = req.app.state.dataset_service
             metadata = await asyncio.to_thread(ds_srv.get_dataset, dataset_id)
             if not metadata:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="DATASET_NOT_FOUND",
                     detail=f"Dataset '{dataset_id}' not found.",
+                    error_params={"dataset_id": dataset_id},
                 )
             return metadata.to_dict()
 
@@ -963,9 +995,11 @@ class ChatApp:
                     metrics = repo.get_result_metrics(session_id)
 
             if not session:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="BACKTEST_SESSION_NOT_FOUND",
                     detail=f"Backtest session '{session_id}' not found.",
+                    error_params={"session_id": session_id},
                 )
             return {
                 "session_id": session.id,
@@ -1109,14 +1143,18 @@ class ChatApp:
             try:
                 deleted = await asyncio.to_thread(store.delete_session, session_id)
             except ReservedSessionDeletionError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_403_FORBIDDEN,
+                    error_code="CONVERSATION_RESERVED_SESSION",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
             if not deleted:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="CONVERSATION_SESSION_NOT_FOUND",
                     detail=f"Session '{session_id}' not found.",
+                    error_params={"session_id": session_id},
                 )
             return {"session_id": session_id, "deleted": True}
 
@@ -1143,9 +1181,11 @@ class ChatApp:
 
             proposal = await asyncio.to_thread(proposal_store.get, message_id)
             if proposal is None:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="PROPOSAL_NOT_FOUND",
                     detail=f"No pending proposal for message '{message_id}'.",
+                    error_params={"message_id": message_id},
                 )
 
             if decision.action == ProposalDecision.REJECT:
@@ -1167,8 +1207,9 @@ class ChatApp:
 
             validation = await asyncio.to_thread(configuration_service.validate_proposal, proposal)
             if not validation.valid:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="PROPOSAL_VALIDATION_CONFLICT",
                     detail={"errors": validation.errors},
                 )
 
@@ -1210,9 +1251,11 @@ class ChatApp:
             try:
                 forked_branch_id, commit, warnings = await asyncio.to_thread(_apply_to_forked_branch)
             except VcsError as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="VCS_COMMIT_CONFLICT",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
 
             target_experiment_id = decision.experiment_id
@@ -1310,9 +1353,11 @@ class ChatApp:
                     "status": "committed",
                 }
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="VCS_COMMIT_FAILED",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         @app.get("/api/v1/vcs/log")
@@ -1326,9 +1371,11 @@ class ChatApp:
             try:
                 return await asyncio.to_thread(_configuration_service.checkout_vcs, commit_hash_or_ref=commit_hash)
             except Exception as exc:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_404_NOT_FOUND,
+                    error_code="VCS_REFERENCE_NOT_FOUND",
                     detail=str(exc),
+                    error_params={"reason": str(exc)},
                 ) from exc
 
         return app
@@ -1340,19 +1387,23 @@ class ChatApp:
     ) -> None:
         if proposal.created_at and proposal.ttl_seconds:
             if time.time() - proposal.created_at > proposal.ttl_seconds:
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="PROPOSAL_EXPIRED",
                     detail=f"Configuration proposal '{proposal.summary}' has expired. "
                            f"Evidence must be refreshed against current market conditions.",
+                    error_params={"summary": proposal.summary},
                 )
         proxy: Optional[TradingEngineProxy] = getattr(req.app.state, "trading_proxy", None)
         if proxy is not None:
             engine_status = proxy.get_status()
             if engine_status and engine_status.state in ("PAUSED", "STOPPED"):
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="ENGINE_NOT_RUNNING",
                     detail=f"Trading engine is currently in '{engine_status.state}' state. "
                            f"Cannot activate new configuration until engine is RUNNING.",
+                    error_params={"state": str(engine_status.state)},
                 )
             health = proxy.get_health_snapshot()
             if health and health.get("status") in (
@@ -1360,10 +1411,12 @@ class ChatApp:
                     "CRITICAL",
                     "EMERGENCY_STOP",
             ):
-                raise HTTPException(
+                raise LocalizedHttpException(
                     status_code=status.HTTP_409_CONFLICT,
+                    error_code="ENGINE_GUARDRAIL_BLOCKED",
                     detail=f"Trading engine health is {health.get('status')}. "
                            f"Configuration activation is blocked by active risk guardrails.",
+                    error_params={"status": str(health.get("status"))},
                 )
 
     @staticmethod

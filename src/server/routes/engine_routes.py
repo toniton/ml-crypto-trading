@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, status
 
 from src.core.interfaces.trading_engine_proxy import (
     AssetRuntimeSnapshot,
     EngineStatus,
     TradingEngineProxy,
 )
+from src.server.i18n.api_error import LocalizedHttpException
 
 
 def create_engine_router(trading_proxy: TradingEngineProxy) -> APIRouter:
@@ -24,9 +25,11 @@ def create_engine_router(trading_proxy: TradingEngineProxy) -> APIRouter:
     async def get_asset_snapshot(ticker_symbol: str):
         snapshot = trading_proxy.get_asset_snapshot(ticker_symbol)
         if not snapshot:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="ENGINE_ASSET_NOT_FOUND",
                 detail=f"Asset '{ticker_symbol}' is not currently monitored or active in trading engine.",
+                error_params={"ticker_symbol": ticker_symbol},
             )
         return snapshot
 
