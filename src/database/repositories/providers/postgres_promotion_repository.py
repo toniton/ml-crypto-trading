@@ -591,6 +591,20 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
             ),
             "require_telemetry": bool(policy_data["require_telemetry"]),
             "max_runtime_errors": int(policy_data["max_runtime_errors"]),
+            "require_statistical_validation": bool(
+                policy_data.get("require_statistical_validation", False)
+            ),
+            "min_effective_sample_size": float(
+                policy_data.get("min_effective_sample_size", 30.0)
+            ),
+            "min_deflated_sharpe_ratio": float(
+                policy_data.get("min_deflated_sharpe_ratio", 0.95)
+            ),
+            "max_pbo": float(policy_data.get("max_pbo", 0.50)),
+            "max_placebo_p_value": float(policy_data.get("max_placebo_p_value", 0.05)),
+            "min_break_even_cost_multiplier": float(
+                policy_data.get("min_break_even_cost_multiplier", 1.5)
+            ),
             "updated_by": str(policy_data.get("updated_by") or "operator"),
         }
 
@@ -662,6 +676,16 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
             existing.min_return_vs_baseline_pct = values["min_return_vs_baseline_pct"]
             existing.require_telemetry = values["require_telemetry"]
             existing.max_runtime_errors = values["max_runtime_errors"]
+            existing.require_statistical_validation = values[
+                "require_statistical_validation"
+            ]
+            existing.min_effective_sample_size = values["min_effective_sample_size"]
+            existing.min_deflated_sharpe_ratio = values["min_deflated_sharpe_ratio"]
+            existing.max_pbo = values["max_pbo"]
+            existing.max_placebo_p_value = values["max_placebo_p_value"]
+            existing.min_break_even_cost_multiplier = values[
+                "min_break_even_cost_multiplier"
+            ]
             existing.updated_by = values["updated_by"]
             target = existing
         else:
@@ -685,6 +709,16 @@ class PostgresPromotionPolicyRepository(PromotionPolicyRepository):
             "min_return_vs_baseline_pct": float(row.min_return_vs_baseline_pct),
             "require_telemetry": bool(row.require_telemetry),
             "max_runtime_errors": int(row.max_runtime_errors),
+            "require_statistical_validation": bool(
+                row.require_statistical_validation
+            ),
+            "min_effective_sample_size": float(row.min_effective_sample_size),
+            "min_deflated_sharpe_ratio": float(row.min_deflated_sharpe_ratio),
+            "max_pbo": float(row.max_pbo),
+            "max_placebo_p_value": float(row.max_placebo_p_value),
+            "min_break_even_cost_multiplier": float(
+                row.min_break_even_cost_multiplier
+            ),
             "updated_by": row.updated_by,
             "updated_at": row.updated_at.isoformat() if row.updated_at else None,
         }
