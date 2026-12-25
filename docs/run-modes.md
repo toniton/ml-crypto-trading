@@ -32,6 +32,16 @@ Simulated mode connects to real exchange WebSockets and public market data endpo
 # Via Make
 make run-simulated
 
+# Seed deterministic demo VCS config, exchanges, Gemini AI model, and research data
+make seed-demo ARGS="--secret-provider=gcp --gcp-project=my-gcp-project"
+python main.py \
+  --assets-conf=trading-config.yaml \
+  --simulated=true \
+  --seed-demo-data=true \
+  --secret-provider=gcp \
+  --gcp-project-id=my-gcp-project \
+  --demo-llm-model-id=gemini-3-flash
+
 # Direct Python CLI
 python main.py --assets-conf=trading-config.yaml --simulated=true
 
@@ -159,6 +169,10 @@ docker run --env-file .env -p 8000:8000 -v $PWD:/workspace toniton/ml-crypto-tra
 | :--- | :--- | :--- | :--- |
 | `--assets-conf` | `string` | `trading-config.yaml` | Path to asset and strategy YAML configuration file |
 | `--simulated` | `boolean` | `false` | Enable paper trading mode with in-memory order execution |
+| `--seed-demo-data` | `boolean` | `false` | Seed deterministic demo config, exchanges, Gemini AI, and research data (requires `--simulated=true`) |
+| `--secret-provider` | `string` | `auto` | Cloud secret backend for demo seeding (`auto`, `gcp`, `aws_ssm`, `env`) |
+| `--gcp-project-id` | `string` | `""` | GCP project ID used when resolving secrets from Secret Manager |
+| `--demo-llm-model-id` | `string` | `gemini-3-flash` | Registered Gemini model ID from `llm.yaml` to activate during demo seeding |
 | `--backtest-mode` | `boolean` | `false` | Enable historical simulation replay mode |
 | `--backtest-source` | `string` | `""` | Path to historical CSV file, directory, or recorded audit log |
 | `--backtest-latency-ms` | `float` | `0.0` | Simulated order fill latency delay in milliseconds |

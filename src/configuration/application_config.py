@@ -14,6 +14,39 @@ class ApplicationConfig(BaseSettings):
     trading_config_filepath: str = Field(alias="assets-conf")
     historical_data_dir_path: Optional[str] = Field(default=None, alias="backtest-source")
     simulated: bool = Field(default=False, alias="simulated")
+    seed_demo_data: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "seed_demo_data",
+            "seed-demo-data",
+            "SEED_DEMO_DATA",
+        ),
+    )
+    secret_provider: str = Field(
+        default="auto",
+        validation_alias=AliasChoices(
+            "secret_provider",
+            "secret-provider",
+            "SECRET_PROVIDER",
+        ),
+    )
+    gcp_project_id: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "gcp_project_id",
+            "gcp-project-id",
+            "GCP_PROJECT_ID",
+            "GOOGLE_CLOUD_PROJECT",
+        ),
+    )
+    demo_llm_model_id: str = Field(
+        default="gemini-3-flash",
+        validation_alias=AliasChoices(
+            "demo_llm_model_id",
+            "demo-llm-model-id",
+            "DEMO_LLM_MODEL_ID",
+        ),
+    )
     headless: bool = Field(default=False, alias="headless")
     backtest_latency_ms: float = Field(default=500.0, alias="backtest-latency-ms")
     backtest_slippage_ticks: int = Field(default=2, alias="backtest-slippage-ticks")
@@ -45,6 +78,9 @@ class ApplicationConfig(BaseSettings):
     def validate_modes(self) -> ApplicationConfig:
         if self.simulated and self.backtest_mode:
             raise ValueError('Cannot enable both simulated and backtest-mode at the same time')
+
+        if self.seed_demo_data and not self.simulated:
+            raise ValueError('seed-demo-data can only be enabled when simulated=true')
 
         if self.backtest_mode and not self.historical_data_dir_path:
             raise ValueError('backtest-source is required when backtest-mode is enabled')
