@@ -32,6 +32,8 @@ from src.agent.runtime_debug.graph import RuntimeDebugGraph
 from src.agent.runtime_debug.tools import RuntimeDebugToolbox
 from src.agent.events import AIEvent
 from src.llm.math_normalizer import DelimiterStream
+from src.server.i18n.language_instruction import LanguageInstructionBuilder
+from src.server.i18n.locale_resolver import LocaleContext
 from src.server.timeline_projector import TimelineProjector
 from src.vcs.application.service import VCSService
 
@@ -75,30 +77,40 @@ class AgentGateway:
         ).build()
         self.last_route: Optional[AgentRoute] = None
 
-    def handle(self, prompt: str, history: Optional[List[ChatTurn]] = None) -> AgentResult:
-        router_state = self._router.invoke({"user_prompt": prompt, "history": history or []})
-        route = router_state.get("route") or AgentRoute(intent=AgentIntent.GENERAL)
-        operational_context = router_state.get("operational_context")
-        self.last_route = route
-        if route.requires_clarification:
-            return ClarificationResult(
-                question=route.clarification_question or "",
-                intent=route.intent,
-                goal=route.goal,
+    def handle(
+        self,
+        prompt: str,
+        history: Optional[List[ChatTurn]] = None,
+        locale: Optional[str] = None,
+    ) -> AgentResult:
+        resolved_locale = locale or LocaleContext.current()
+        with LocaleContext.scope(resolved_locale):
+            router_state = self._router.invoke(
+                {"user_prompt": prompt, "history": history or []}
             )
-        definition = self._registry.get(route.intent)
-        if definition.graph is None:
-            return GeneralResult()
+            route = router_state.get("route") or AgentRoute(intent=AgentIntent.GENERAL)
+            operational_context = router_state.get("operational_context")
+            self.last_route = route
+            if route.requires_clarification:
+                return ClarificationResult(
+                    question=route.clarification_question or "",
+                    intent=route.intent,
+                    goal=route.goal,
+                )
+            definition = self._registry.get(route.intent)
+            if definition.graph is None:
+                return GeneralResult()
 
-        downstream_state = {
-            "user_prompt": prompt,
-            "request": route,
-            "history": history or [],
-        }
-        if operational_context is not None:
-            downstream_state["operational_context"] = operational_context
+            downstream_state = {
+                "user_prompt": prompt,
+                "request": route,
+                "history": history or [],
+                "locale": resolved_locale,
+            }
+            if operational_context is not None:
+                downstream_state["operational_context"] = operational_context
 
-        state = definition.graph.invoke(downstream_state)
+            state = definition.graph.invoke(downstream_state)
         if route.intent == AgentIntent.DECISION_INVESTIGATION:
             return DecisionInvestigationResult(
                 goal=route.goal,
@@ -145,99 +157,108 @@ class AgentGateway:
             prompt: str,
             history: Optional[List[ChatTurn]] = None,
             message_id: Optional[str] = None,
+            locale: Optional[str] = None,
     ) -> AsyncIterator[AIEvent]:
         message_id = message_id or uuid.uuid4().hex
+        resolved_locale = locale or LocaleContext.current()
         captures: dict[str, Any] = {}
 
-        async for event in self._router.astream_events(
-            {"user_prompt": prompt, "history": history or []},
-            version="v2",
-        ):
-            mapped = self._map_stream_event(event, message_id, agent="router", captures=captures)
-            if mapped is not None:
-                yield mapped
+        with LocaleContext.scope(resolved_locale):
+            async for event in self._router.astream_events(
+                {"user_prompt": prompt, "history": history or []},
+                version="v2",
+            ):
+                mapped = self._map_stream_event(event, message_id, agent="router", captures=captures)
+                if mapped is not None:
+                    yield mapped
 
-        route: Optional[AgentRoute] = captures.get("route") or AgentRoute(intent=AgentIntent.GENERAL)
-        if route.requires_clarification:
-            yield AIEvent(
-                type="clarification",
-                message_id=message_id,
-                payload={
-                    "question": route.clarification_question or "",
-                    "intent": route.intent.value,
-                    "goal": route.goal,
-                },
-            )
-            yield AIEvent(type="done", message_id=message_id, payload={"kind": "clarification"})
-            return
-
-        agent_name: str = captures.get("agent") or self._registry.agent_name_for(route.intent)
-        definition = self._registry.get_by_name(agent_name) or self._registry.get(route.intent)
-
-        if definition.graph is None:
-            sanitizer = DelimiterStream()
-            async for chunk in self._llm.stream(prompt, history=history):
-                if chunk:
-                    text = sanitizer.push(str(chunk))
-                    if text:
-                        yield AIEvent(
-                            type="token",
-                            message_id=message_id,
-                            agent=definition.name,
-                            payload=text,
-                        )
-            tail = sanitizer.flush()
-            if tail:
+            route: Optional[AgentRoute] = captures.get("route") or AgentRoute(intent=AgentIntent.GENERAL)
+            if route.requires_clarification:
                 yield AIEvent(
-                    type="token",
+                    type="clarification",
                     message_id=message_id,
-                    agent=definition.name,
-                    payload=tail,
+                    payload={
+                        "question": route.clarification_question or "",
+                        "intent": route.intent.value,
+                        "goal": route.goal,
+                    },
                 )
-            yield AIEvent(type="done", message_id=message_id, agent=definition.name,
-                          payload={"kind": definition.name})
-            return
+                yield AIEvent(type="done", message_id=message_id, payload={"kind": "clarification"})
+                return
 
-        block_index = 0
-        downstream_state = {
-            "user_prompt": prompt,
-            "request": route,
-            "history": history or [],
-        }
-        operational_context = captures.get("operational_context")
-        if operational_context is not None:
-            downstream_state["operational_context"] = operational_context
+            agent_name: str = captures.get("agent") or self._registry.agent_name_for(route.intent)
+            definition = self._registry.get_by_name(agent_name) or self._registry.get(route.intent)
 
-        async for event in definition.graph.astream_events(
-            downstream_state,
-            version="v2",
-        ):
-            mapped = self._map_stream_event(
-                event,
-                message_id,
-                agent=definition.name,
-                captures=captures,
-            )
-            if mapped is not None:
-                yield mapped
-            presentation = captures.pop("presentation", None)
-            if presentation is None:
-                continue
-            for block in presentation.blocks:
-                block_index += 1
-                yield AIEvent(
-                    type="block",
-                    message_id=message_id,
-                    id=f"b{block_index}",
+            if definition.graph is None:
+                sanitizer = DelimiterStream()
+                language_prompt = LanguageInstructionBuilder.build(resolved_locale) or None
+                async for chunk in self._llm.stream(
+                    prompt,
+                    history=history,
+                    system_prompt=language_prompt,
+                ):
+                    if chunk:
+                        text = sanitizer.push(str(chunk))
+                        if text:
+                            yield AIEvent(
+                                type="token",
+                                message_id=message_id,
+                                agent=definition.name,
+                                payload=text,
+                            )
+                tail = sanitizer.flush()
+                if tail:
+                    yield AIEvent(
+                        type="token",
+                        message_id=message_id,
+                        agent=definition.name,
+                        payload=tail,
+                    )
+                yield AIEvent(type="done", message_id=message_id, agent=definition.name,
+                              payload={"kind": definition.name})
+                return
+
+            block_index = 0
+            downstream_state = {
+                "user_prompt": prompt,
+                "request": route,
+                "history": history or [],
+                "locale": resolved_locale,
+            }
+            operational_context = captures.get("operational_context")
+            if operational_context is not None:
+                downstream_state["operational_context"] = operational_context
+
+            async for event in definition.graph.astream_events(
+                downstream_state,
+                version="v2",
+            ):
+                mapped = self._map_stream_event(
+                    event,
+                    message_id,
                     agent=definition.name,
-                    payload=block,
+                    captures=captures,
                 )
+                if mapped is not None:
+                    yield mapped
+                presentation = captures.pop("presentation", None)
+                if presentation is None:
+                    continue
+                for block in presentation.blocks:
+                    block_index += 1
+                    yield AIEvent(
+                        type="block",
+                        message_id=message_id,
+                        id=f"b{block_index}",
+                        agent=definition.name,
+                        payload=block,
+                    )
 
-        done_payload: dict[str, Any] = {"kind": definition.name}
-        proposal = captures.get("proposal")
-        if proposal is not None:
-            done_payload["proposal"] = proposal
-        yield AIEvent(type="done", message_id=message_id, agent=definition.name, payload=done_payload)
+            done_payload: dict[str, Any] = {"kind": definition.name}
+            proposal = captures.get("proposal")
+            if proposal is not None:
+                done_payload["proposal"] = proposal
+            yield AIEvent(type="done", message_id=message_id, agent=definition.name, payload=done_payload)
 
     @staticmethod
     def build_default_registry(

@@ -160,6 +160,11 @@ class AgentEventProjector(ApplicationLoggingMixin):
                             "title": title,
                             "preview": preview,
                             "severity": severity.value,
+                            "i18n": {
+                                "title_key": "notifications.oracleSummary.title",
+                                "summary_key": "notifications.oracleSummary.preview",
+                                "params": {"preview": preview},
+                            },
                         },
                     },
                 },
@@ -234,6 +239,11 @@ class AgentEventProjector(ApplicationLoggingMixin):
                             "asset": payload.get("asset"),
                             "proposed_change": payload.get("proposed_change"),
                             "status": "pending",
+                            "i18n": {
+                                "title_key": "notifications.approvalRequested.title",
+                                "summary_key": "notifications.approvalRequested.summary",
+                                "params": {"title": payload.get("title") or ""},
+                            },
                         }
                     ]
                 },
@@ -277,7 +287,17 @@ class AgentEventProjector(ApplicationLoggingMixin):
                     role="assistant",
                     content=f"{decision_label} {subject}: {title}",
                     message_id=f"decision:{event.approval_id}",
-                    payload={"decision": decision_data},
+                    payload={
+                        "decision": decision_data,
+                        "i18n": {
+                            "title_key": "notifications.approvalResolved.title",
+                            "params": {
+                                "decision": event.decision.lower(),
+                                "actionType": decision_data.get("action_type") or "",
+                                "title": title,
+                            },
+                        },
+                    },
                     conversation_id=conversation_id,
                 ),
             )

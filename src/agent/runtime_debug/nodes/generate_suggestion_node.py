@@ -5,6 +5,8 @@ from typing import Any, Optional
 from src.agent.runtime_debug.models import DebugSuggestion, RiskLevel
 from src.agent.runtime_debug.state import RuntimeDebugState
 from src.core.interfaces.llm_adapter import LlmAdapter
+from src.server.i18n.language_instruction import LanguageInstructionBuilder
+from src.server.i18n.locale_resolver import LocaleContext
 
 
 class GenerateSuggestionNode:
@@ -287,7 +289,11 @@ class GenerateSuggestionNode:
         try:
             response = self._llm.generate(
                 prompt=prompt,
-                system_prompt="You are a concise trading bot remediation advisor. Use only verified telemetry.",
+                system_prompt=LanguageInstructionBuilder.append_to_prompt(
+                    "You are a concise trading bot remediation advisor. "
+                    "Use only verified telemetry.",
+                    LocaleContext.current(),
+                ),
             )
             cleaned = (response or "").strip()
             if cleaned:
