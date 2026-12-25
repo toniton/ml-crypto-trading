@@ -64,6 +64,9 @@ class StatisticalValidationReport(BaseModel):
     ticker_symbol: str
     source_run_id: Optional[str] = None
     selected_candidate_id: Optional[str] = None
+    campaign_id: Optional[str] = None
+    total_campaign_trials: Optional[int] = None
+    failed_or_cancelled_trials: int = 0
     status: Literal["SUFFICIENT", "INSUFFICIENT_DATA", "UNAVAILABLE"] = "UNAVAILABLE"
     inference: Optional[ReturnInferenceResult] = None
     deflated_sharpe: Optional[DeflatedSharpeResult] = None

@@ -54,6 +54,9 @@ class StatisticalValidationService:
         market_returns: Optional[Sequence[float]] = None,
         positions: Optional[Sequence[float]] = None,
         selected_candidate_id: Optional[str] = None,
+        campaign_id: Optional[str] = None,
+        total_campaign_trials: Optional[int] = None,
+        failed_or_cancelled_trials: int = 0,
     ) -> StatisticalValidationReport:
         """Run full statistical validation (inference, DSR, PBO, placebos) on a return series."""
         finite_arr = np.asarray(returns, dtype=np.float64)
@@ -64,6 +67,9 @@ class StatisticalValidationService:
                 ticker_symbol=ticker_symbol,
                 source_run_id=source_run_id,
                 selected_candidate_id=selected_candidate_id,
+                campaign_id=campaign_id,
+                total_campaign_trials=total_campaign_trials,
+                failed_or_cancelled_trials=failed_or_cancelled_trials,
                 status="INSUFFICIENT_DATA",
                 assessment=(
                     f"Only {finite_count} finite return observation(s) available; at least "
@@ -97,12 +103,20 @@ class StatisticalValidationService:
         )
 
         outstanding = self._collect_outstanding_requirements(inference, dsr, pbo, placebo)
+        if failed_or_cancelled_trials > 0:
+            outstanding.append(
+                f"Multiple-testing deflation includes {failed_or_cancelled_trials} "
+                f"failed or cancelled trial(s) from the experiment ledger."
+            )
         assessment = self._build_assessment(inference, dsr, pbo, placebo, outstanding)
 
         return StatisticalValidationReport(
             ticker_symbol=ticker_symbol,
             source_run_id=source_run_id,
             selected_candidate_id=selected_candidate_id,
+            campaign_id=campaign_id,
+            total_campaign_trials=total_campaign_trials,
+            failed_or_cancelled_trials=failed_or_cancelled_trials,
             status="SUFFICIENT",
             inference=inference,
             deflated_sharpe=dsr,

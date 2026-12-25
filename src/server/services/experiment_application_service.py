@@ -51,6 +51,7 @@ from src.database.repositories.providers.postgres_walk_forward_repository import
     PostgresWalkForwardRepository,
 )
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
+from src.research.governance import CampaignTrialLedger, ExperimentBudgetEnforcer
 from src.server.services.backtest_application_service import BacktestApplicationService
 from src.server.services.backtest_service import BacktestService
 from src.server.services.walk_forward_application_service import WalkForwardApplicationService
@@ -422,6 +423,10 @@ class ExperimentApplicationService(ApplicationLoggingMixin):
             control_policy=req.control_policy,
             candidates=candidates,
             triggered_by=req.triggered_by,
+            campaign_id=req.campaign_id,
+            hypothesis=req.hypothesis,
+            acceptance_criteria=req.acceptance_criteria,
+            budget=req.budget,
         )
 
         experiment_id = f"exp_{uuid.uuid4().hex[:12]}"
@@ -429,6 +434,18 @@ class ExperimentApplicationService(ApplicationLoggingMixin):
 
         with self._db_manager.get_unit_of_work() as uow:
             repo = uow.get_repository(PostgresExperimentRepository)
+            if req.budget is not None:
+                prior_summary = CampaignTrialLedger.summarize_experiments(
+                    experiments=repo.list_experiments(limit=500),
+                    ticker_symbol=req.ticker_symbol,
+                    campaign_id=req.campaign_id,
+                )
+                ExperimentBudgetEnforcer.enforce(
+                    budget=req.budget,
+                    prior_trials=prior_summary.total_attempted_trials,
+                    candidates=candidates,
+                    campaign_id=req.campaign_id,
+                )
             repo.save_experiment(
                 experiment_id=experiment_id,
                 name=req.name,
@@ -638,6 +655,19 @@ class ExperimentApplicationService(ApplicationLoggingMixin):
             )
 
             spec = ExperimentSpec.model_validate(exp["spec"])
+            if spec.budget is not None:
+                prior_summary = CampaignTrialLedger.summarize_experiments(
+                    experiments=repo.list_experiments(limit=500),
+                    ticker_symbol=spec.ticker_symbol,
+                    campaign_id=spec.campaign_id,
+                    exclude_experiment_id=experiment_id,
+                )
+                ExperimentBudgetEnforcer.enforce(
+                    budget=spec.budget,
+                    prior_trials=prior_summary.total_attempted_trials,
+                    candidates=spec.candidates,
+                    campaign_id=spec.campaign_id,
+                )
             if not prior_leg_configs and prior_bindings:
                 legacy_cfg = self._build_config_snapshot(spec)
                 if any(b.get("backtest_session_id") for b in prior_bindings):
