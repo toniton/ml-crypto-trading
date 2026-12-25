@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Request, status
+from fastapi import APIRouter, Body, Request, status
 
 from api.interfaces.evidence_proposal import GenerateExperimentProposalRequest
 from api.interfaces.experiment import (
@@ -11,6 +11,7 @@ from api.interfaces.experiment import (
     ExperimentSpec,
     StartExperimentRequest,
 )
+from src.server.i18n.api_error import LocalizedHttpException
 from src.server.services.evidence_proposal_application_service import (
     EvidenceProposalApplicationService,
 )
@@ -27,14 +28,18 @@ async def _run_experiment_action(
     try:
         return await asyncio.to_thread(func, *args)
     except ValueError as exc:
-        raise HTTPException(
+        raise LocalizedHttpException(
             status_code=status.HTTP_400_BAD_REQUEST,
+            error_code="EXPERIMENT_INVALID_REQUEST",
             detail=str(exc),
+            error_params={"reason": str(exc)},
         ) from exc
     except Exception as exc:
-        raise HTTPException(
+        raise LocalizedHttpException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            error_code="EXPERIMENT_ACTION_FAILED",
             detail=f"{error_prefix}: {exc}",
+            error_params={"prefix": error_prefix, "reason": str(exc)},
         ) from exc
 
 
@@ -58,9 +63,11 @@ def create_experiment_router() -> APIRouter:
         srv: ExperimentApplicationService = request.app.state.experiment_service
         exp = await asyncio.to_thread(srv.get_experiment, experiment_id)
         if not exp:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="EXPERIMENT_NOT_FOUND",
                 detail=f"Experiment '{experiment_id}' not found.",
+                error_params={"experiment_id": experiment_id},
             )
         return exp
 
@@ -83,9 +90,11 @@ def create_experiment_router() -> APIRouter:
         srv: ExperimentApplicationService = request.app.state.experiment_service
         deleted = await asyncio.to_thread(srv.delete_experiment, experiment_id)
         if not deleted:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="EXPERIMENT_NOT_FOUND",
                 detail=f"Experiment '{experiment_id}' not found.",
+                error_params={"experiment_id": experiment_id},
             )
         return {"experiment_id": experiment_id, "deleted": True}
 
@@ -132,9 +141,11 @@ def create_experiment_router() -> APIRouter:
         srv: ExperimentApplicationService = request.app.state.experiment_service
         success = await asyncio.to_thread(srv.cancel_experiment, experiment_id)
         if not success:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="EXPERIMENT_NOT_FOUND",
                 detail=f"Experiment '{experiment_id}' not found.",
+                error_params={"experiment_id": experiment_id},
             )
         return {"experiment_id": experiment_id, "cancelled": True}
 

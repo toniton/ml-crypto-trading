@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Request, status
 
 from api.interfaces.scorecard import (
     ScorecardSnapshotRecord,
@@ -11,6 +11,7 @@ from api.interfaces.scorecard import (
     StrategyScorecardResponse,
     StrategyScorecardSummary,
 )
+from src.server.i18n.api_error import LocalizedHttpException
 from src.server.services.strategy_scorecard_service import StrategyScorecardService
 
 
@@ -45,9 +46,11 @@ def create_scorecard_router() -> APIRouter:
         service: StrategyScorecardService = request.app.state.scorecard_service
         record = await asyncio.to_thread(service.get_snapshot, snapshot_id)
         if record is None:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="SCORECARD_SNAPSHOT_NOT_FOUND",
                 detail=f"Scorecard snapshot '{snapshot_id}' not found.",
+                error_params={"snapshot_id": snapshot_id},
             )
         return record
 
@@ -87,9 +90,11 @@ def create_scorecard_router() -> APIRouter:
                 branch=branch,
             )
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="SCORECARD_INVALID_REQUEST",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
 
     return router

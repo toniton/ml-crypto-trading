@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Request, status
 
 from api.interfaces.promotion import (
     CreateSimulatedRunRequest,
     PromoteToMainRequest,
     UpdatePromotionPolicyRequest,
 )
+from src.server.i18n.api_error import LocalizedHttpException
 from src.server.services.main_promotion_service import MainPromotionService
 from src.server.services.promotion_policy_service import PromotionPolicyService
 from src.server.services.simulation_orchestrator import SimulationOrchestrator
@@ -20,14 +21,18 @@ async def _run_action(error_prefix: str, func: Callable[..., Any], *args: Any) -
     try:
         return await asyncio.to_thread(func, *args)
     except ValueError as exc:
-        raise HTTPException(
+        raise LocalizedHttpException(
             status_code=status.HTTP_400_BAD_REQUEST,
+            error_code="PROMOTION_INVALID_REQUEST",
             detail=str(exc),
+            error_params={"reason": str(exc)},
         ) from exc
     except Exception as exc:
-        raise HTTPException(
+        raise LocalizedHttpException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            error_code="PROMOTION_ACTION_FAILED",
             detail=f"{error_prefix}: {exc}",
+            error_params={"prefix": error_prefix, "reason": str(exc)},
         ) from exc
 
 
@@ -63,9 +68,11 @@ def create_promotion_router() -> APIRouter:
         orch: SimulationOrchestrator = request.app.state.simulation_orchestrator
         run = await asyncio.to_thread(orch.get_simulated_run, run_id)
         if not run:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="SIMULATED_RUN_NOT_FOUND",
                 detail=f"Simulated run '{run_id}' not found.",
+                error_params={"run_id": run_id},
             )
         return run
 
@@ -84,9 +91,11 @@ def create_promotion_router() -> APIRouter:
         rep_srv: SimulationReportService = request.app.state.simulation_report_service
         report = await asyncio.to_thread(rep_srv.get_report_by_run, run_id)
         if not report:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="SIMULATED_REPORT_NOT_FOUND",
                 detail=f"Report for simulated run '{run_id}' is not ready or not found.",
+                error_params={"run_id": run_id},
             )
         return report
 

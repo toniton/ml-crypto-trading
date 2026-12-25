@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Request, status
 
 from api.interfaces.evidence_proposal import GenerateCommitProposalRequest
+from src.server.i18n.api_error import LocalizedHttpException
 from src.server.routes.experiment_routes import _run_experiment_action
 from src.server.services.evidence_proposal_application_service import (
     EvidenceProposalApplicationService,
@@ -51,9 +52,11 @@ def create_evidence_proposal_router() -> APIRouter:
         srv: EvidenceProposalApplicationService = request.app.state.evidence_proposal_service
         proposal = await asyncio.to_thread(srv.get_proposal, proposal_id)
         if not proposal:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="EVIDENCE_PROPOSAL_NOT_FOUND",
                 detail=f"Evidence proposal '{proposal_id}' not found.",
+                error_params={"proposal_id": proposal_id},
             )
         return proposal.model_dump(mode="json")
 

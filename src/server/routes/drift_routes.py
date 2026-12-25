@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Request, status
 
 from api.interfaces.drift import DriftSnapshotResponse
+from src.server.i18n.api_error import LocalizedHttpException
 from src.server.services.drift_application_service import DriftApplicationService
 
 
@@ -25,9 +26,11 @@ def create_drift_router() -> APIRouter:
             commit_hash=commit_hash,
         )
         if snapshot is None:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                error_code="DRIFT_SNAPSHOT_NOT_FOUND",
                 detail=f"No drift snapshot available for '{ticker_symbol}'. Run a drift check first.",
+                error_params={"ticker_symbol": ticker_symbol},
             )
         return snapshot
 
@@ -55,19 +58,25 @@ def create_drift_router() -> APIRouter:
                 snapshot = snapshot.model_copy(update={"snapshot_id": saved.snapshot_id})
             return snapshot
         except RuntimeError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                error_code="DRIFT_SERVICE_UNAVAILABLE",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="DRIFT_INVALID_REQUEST",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
         except Exception as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="DRIFT_CHECK_FAILED",
                 detail=f"Failed to run drift check: {exc}",
+                error_params={"reason": str(exc)},
             ) from exc
 
     return router

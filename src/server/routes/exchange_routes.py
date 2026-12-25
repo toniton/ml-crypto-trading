@@ -4,10 +4,11 @@ import asyncio
 import logging
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, status
 from pydantic import BaseModel, Field
 
 from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
+from src.server.i18n.api_error import LocalizedHttpException
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +48,9 @@ def create_exchange_router(
             }
         except Exception as exc:
             logger.error("Failed to list exchange credentials: %s", type(exc).__name__)
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="EXCHANGE_CREDENTIALS_LIST_FAILED",
                 detail="Failed to list exchange credentials.",
             ) from exc
 
@@ -67,9 +69,11 @@ def create_exchange_router(
                 "exchange": updated,
             }
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="EXCHANGE_INVALID_REQUEST",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
         except Exception as exc:
             logger.error(
@@ -77,9 +81,11 @@ def create_exchange_router(
                 req.provider,
                 type(exc).__name__,
             )
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="EXCHANGE_CREDENTIALS_SAVE_FAILED",
                 detail=f"Failed to save credentials for '{req.provider}'.",
+                error_params={"provider": req.provider},
             ) from exc
 
     @router.delete("/credentials/{provider}")
@@ -91,9 +97,11 @@ def create_exchange_router(
                 "deleted": deleted,
             }
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="EXCHANGE_INVALID_REQUEST",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
         except Exception as exc:
             logger.error(
@@ -101,9 +109,11 @@ def create_exchange_router(
                 provider,
                 type(exc).__name__,
             )
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="EXCHANGE_CREDENTIALS_DELETE_FAILED",
                 detail=f"Failed to delete credentials for '{provider}'.",
+                error_params={"provider": provider},
             ) from exc
 
     @router.post("/test-connection")
@@ -114,9 +124,11 @@ def create_exchange_router(
                 req.provider,
             )
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="EXCHANGE_INVALID_REQUEST",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
         except Exception as exc:
             logger.error(
@@ -124,9 +136,11 @@ def create_exchange_router(
                 req.provider,
                 type(exc).__name__,
             )
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="EXCHANGE_CONNECTION_TEST_FAILED",
                 detail=f"Connection test failed for '{req.provider}'.",
+                error_params={"provider": req.provider},
             ) from exc
 
     @router.get("/{provider}/instruments/{symbol}")
@@ -138,9 +152,11 @@ def create_exchange_router(
                 symbol,
             )
         except ValueError as exc:
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="EXCHANGE_INVALID_REQUEST",
                 detail=str(exc),
+                error_params={"reason": str(exc)},
             ) from exc
         except Exception as exc:
             logger.error(
@@ -149,9 +165,11 @@ def create_exchange_router(
                 provider,
                 type(exc).__name__,
             )
-            raise HTTPException(
+            raise LocalizedHttpException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="EXCHANGE_INSTRUMENT_VALIDATION_FAILED",
                 detail=f"Instrument validation failed for '{provider}'.",
+                error_params={"provider": provider},
             ) from exc
 
     return router
