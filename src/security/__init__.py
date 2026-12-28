@@ -5,6 +5,7 @@ from src.security.secret_resolver import (
     EnvSecretProvider,
     ExchangeSecretBundle,
     GcpSecretManagerProvider,
+    SecretBackendOverrides,
     SecretProvider,
 )
 
@@ -15,5 +16,6 @@ __all__ = [
     "EnvSecretProvider",
     "ExchangeSecretBundle",
     "GcpSecretManagerProvider",
+    "SecretBackendOverrides",
     "SecretProvider",
 ]

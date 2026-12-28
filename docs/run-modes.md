@@ -33,7 +33,8 @@ Simulated mode connects to real exchange WebSockets and public market data endpo
 make run-simulated
 
 # Seed deterministic demo VCS config, exchanges, Gemini AI model, and research data
-make seed-demo ARGS="--secret-provider=gcp --gcp-project=my-gcp-project"
+# (also accepts legacy --gcp-project and --gemini-model aliases)
+make seed-demo ARGS="--secret-provider=gcp --gcp-project-id=my-gcp-project"
 python main.py \
   --assets-conf=trading-config.yaml \
   --simulated=true \

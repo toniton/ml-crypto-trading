@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import json
+import sys
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
-import json
-import sys
 from typing import Any, Optional
 
-from cryptography.fernet import Fernet
 import pytest
+from cryptography.fernet import Fernet
 
 from api.interfaces.research import DriftCategory
 from api.interfaces.trade import Trade
@@ -45,8 +45,8 @@ from src.entities.exchange_credential import ExchangeCredential
 from src.entities.llm_credential import LlmCredential
 from src.entities.llm_token_budget import LlmTokenBudget
 from src.security.credential_cipher import CredentialCipher
-from src.security.secret_resolver import CloudSecretResolver
-from src.server.services.demo_data_seeder import DemoDataSeeder
+from src.security.secret_resolver import CloudSecretResolver, SecretBackendOverrides
+from src.server.services.demo_data_seeder import DemoDataSeeder, DemoSeedOptions
 from src.server.services.research_report_service import ResearchReportService
 from src.vcs.core.hashing import Hashing
 from src.vcs.core.serializer import Serializer
@@ -321,7 +321,10 @@ class TestDemoDataSeeder:
         db_a, vcs_a = _FakeDbManager(), _FakeVcsService()
         db_b, vcs_b = _FakeDbManager(), _FakeVcsService()
         empty_resolver = CloudSecretResolver(
-            secret_provider="env", env_provider=_DictSecretProvider({})
+            secret_provider="env",
+            backend_overrides=SecretBackendOverrides(
+                env_provider=_DictSecretProvider({})
+            ),
         )
 
         summary_a = DemoDataSeeder(
@@ -329,17 +332,19 @@ class TestDemoDataSeeder:
             vcs_service=vcs_a,
             secret_resolver=empty_resolver,
             llm_config=_demo_llm_config(),
-            seed=42,
+            options=DemoSeedOptions(seed=42),
         ).seed_if_needed()
         summary_b = DemoDataSeeder(
             db_manager=db_b,
             vcs_service=vcs_b,
             secret_resolver=empty_resolver,
             llm_config=_demo_llm_config(),
-            seed=42,
+            options=DemoSeedOptions(seed=42),
         ).seed_if_needed()
 
         assert summary_a.commit_hashes == summary_b.commit_hashes
+        assert summary_a.active_llm_model_id is None
+        assert summary_a.llm_credential_source == "none"
         assert set(db_a.exp_repo.experiments.keys()) == set(
             db_b.exp_repo.experiments.keys()
         )
@@ -353,6 +358,249 @@ class TestDemoDataSeeder:
             "BTC_USD": "CRYPTO_DOT_COM",
             "SOL_USD": "CCXT_BINANCE",
         }
+
+    def test_force_reseed_keeps_commit_hashes_stable(self) -> None:
+        db, vcs = _FakeDbManager(), _FakeVcsService()
+        resolver = CloudSecretResolver(
+            secret_provider="env",
+            backend_overrides=SecretBackendOverrides(
+                env_provider=_DictSecretProvider({})
+            ),
+        )
+        seeder = DemoDataSeeder(
+            db_manager=db,
+            vcs_service=vcs,
+            secret_resolver=resolver,
+            llm_config=_demo_llm_config(),
+            options=DemoSeedOptions(seed=42),
+        )
+
+        first = seeder.seed_if_needed()
+        commit_count = len(vcs.commits)
+        second = seeder.seed_if_needed(force=True)
+
+        assert second.commit_hashes == first.commit_hashes
+        assert len(vcs.commits) == commit_count
+        assert second.seeded_assets == ["BTC_USD", "SOL_USD"]
+
+    def test_preseeded_non_demo_commit_still_seeds_demo_config_drift(self) -> None:
+        db, vcs = _FakeDbManager(), _FakeVcsService()
+        existing_cfg = TradingConfig.model_validate(
+            {
+                "assets": [
+                    {
+                        "name": "Legacy BTC",
+                        "base_ticker_symbol": "BTC",
+                        "quote_ticker_symbol": "USD",
+                        "exchange": "CRYPTO_DOT_COM",
+                        "min_quantity": 0.0001,
+                        "quote_decimals": 2,
+                        "quantity_decimals": 5,
+                        "candles_timeframe": "HOUR1",
+                        "schedule": 2,
+                        "guard_config": {
+                            "max_drawdown_period": 8,
+                            "max_drawdown_percentage": 0.60,
+                            "cooldown_timeout": 5,
+                        },
+                        "strategies": [
+                            {
+                                "name": "RsiOversoldBuy",
+                                "type": "DYNAMIC",
+                                "action": "BUY",
+                            }
+                        ],
+                        "consensus": {"buy": 1.0, "sell": 0.5},
+                    }
+                ],
+                "dynamic_quantity": DemoDataSeeder.DYNAMIC_QUANTITY_FORMULA,
+            }
+        )
+        legacy = vcs.commit(
+            existing_cfg,
+            author="installer",
+            message="Initial non-demo config",
+            ref="HEAD",
+            metadata={},
+        )
+        resolver = CloudSecretResolver(
+            secret_provider="env",
+            backend_overrides=SecretBackendOverrides(
+                env_provider=_DictSecretProvider({})
+            ),
+        )
+        summary = DemoDataSeeder(
+            db_manager=db,
+            vcs_service=vcs,
+            secret_resolver=resolver,
+            llm_config=_demo_llm_config(),
+            options=DemoSeedOptions(seed=42),
+        ).seed_if_needed()
+
+        assert summary.commit_hashes["SOL_USD"] != summary.commit_hashes["BTC_USD"]
+        assert summary.commit_hashes["BTC_USD"] != legacy.hash
+        sol_report = ResearchReportService(
+            db_manager=db, vcs_service=vcs
+        ).build_report("SOL_USD")
+        assert sol_report.drift_classification is not None
+        assert DriftCategory.CONFIG_DRIFT in set(
+            sol_report.drift_classification.categories
+        )
+
+    def test_preserves_existing_active_llm_when_no_gemini_key_resolved(self) -> None:
+        db, vcs = _FakeDbManager(), _FakeVcsService()
+        db.llm_cred_repo.save_credential(
+            model_id="ollama-local",
+            provider="ollama",
+            api_key=None,
+            is_active=True,
+        )
+        resolver = CloudSecretResolver(
+            secret_provider="env",
+            backend_overrides=SecretBackendOverrides(
+                env_provider=_DictSecretProvider({})
+            ),
+        )
+        summary = DemoDataSeeder(
+            db_manager=db,
+            vcs_service=vcs,
+            secret_resolver=resolver,
+            llm_config=_demo_llm_config(),
+        ).seed_if_needed()
+
+        assert summary.active_llm_model_id is None
+        assert summary.llm_credential_source == "none"
+        assert db.llm_cred_repo.credentials["ollama-local"].is_active is True
+        assert "gemini-3-flash" not in db.llm_cred_repo.credentials
+        assert "gemini-3-flash" in db.llm_budget_repo.budgets
+
+    def test_per_asset_rng_is_independent_when_first_asset_skipped(self) -> None:
+        db_full, vcs_full = _FakeDbManager(), _FakeVcsService()
+        db_partial, vcs_partial = _FakeDbManager(), _FakeVcsService()
+        resolver = CloudSecretResolver(
+            secret_provider="env",
+            backend_overrides=SecretBackendOverrides(
+                env_provider=_DictSecretProvider({})
+            ),
+        )
+        DemoDataSeeder(
+            db_manager=db_full,
+            vcs_service=vcs_full,
+            secret_resolver=resolver,
+            llm_config=_demo_llm_config(),
+            options=DemoSeedOptions(seed=42),
+        ).seed_if_needed()
+
+        # Pre-mark BTC_USD as already seeded so only SOL_USD runs
+        db_partial.exp_repo.save_experiment(
+            experiment_id=DemoDataSeeder.BTC_EXPERIMENT_ID,
+            name="Existing BTC",
+            ticker_symbol="BTC_USD",
+            branch_id="demo_branch_btc_usd",
+            base_commit_hash="abc",
+            status="COMPLETED",
+            spec={"seed_version": DemoDataSeeder.SEED_VERSION},
+            run_bindings=[],
+        )
+        partial_summary = DemoDataSeeder(
+            db_manager=db_partial,
+            vcs_service=vcs_partial,
+            secret_resolver=resolver,
+            llm_config=_demo_llm_config(),
+            options=DemoSeedOptions(seed=42),
+        ).seed_if_needed()
+
+        assert partial_summary.skipped_assets == ["BTC_USD"]
+        assert partial_summary.seeded_assets == ["SOL_USD"]
+        assert (
+            db_partial.exp_repo.experiments[DemoDataSeeder.SOL_EXPERIMENT_ID]["report"]
+            == db_full.exp_repo.experiments[DemoDataSeeder.SOL_EXPERIMENT_ID]["report"]
+        )
+        full_sol_trades = {
+            tid: t.entry_price
+            for tid, t in db_full.trade_repo.trades.items()
+            if t.ticker_symbol == "SOL_USD"
+        }
+        partial_sol_trades = {
+            tid: t.entry_price
+            for tid, t in db_partial.trade_repo.trades.items()
+            if t.ticker_symbol == "SOL_USD"
+        }
+        assert partial_sol_trades == full_sol_trades
+
+    def test_multi_tenant_ids_and_commits_are_disjoint(self) -> None:
+        db, vcs = _FakeDbManager(), _FakeVcsService()
+        empty_env = _DictSecretProvider({})
+
+        summary_a = DemoDataSeeder(
+            db_manager=db,
+            vcs_service=vcs,
+            secret_resolver=CloudSecretResolver(
+                secret_provider="env",
+                tenant_user_id="tenant-a",
+                backend_overrides=SecretBackendOverrides(env_provider=empty_env),
+            ),
+            llm_config=_demo_llm_config(),
+            options=DemoSeedOptions(tenant_user_id="tenant-a"),
+        ).seed_if_needed()
+        summary_b = DemoDataSeeder(
+            db_manager=db,
+            vcs_service=vcs,
+            secret_resolver=CloudSecretResolver(
+                secret_provider="env",
+                tenant_user_id="tenant-b",
+                backend_overrides=SecretBackendOverrides(env_provider=empty_env),
+            ),
+            llm_config=_demo_llm_config(),
+            options=DemoSeedOptions(tenant_user_id="tenant-b"),
+        ).seed_if_needed()
+
+        assert summary_a.seeded_assets == ["BTC_USD", "SOL_USD"]
+        assert summary_b.seeded_assets == ["BTC_USD", "SOL_USD"]
+        assert summary_a.commit_hashes["BTC_USD"] != summary_b.commit_hashes["BTC_USD"]
+        assert len(db.exp_repo.experiments) == 4
+        assert len(db.wf_repo.runs) == 4
+        assert len(db.bt_repo.sessions) == 28
+        assert len(db.trade_repo.trades) == 80
+        assert all(len(key) <= 64 for key in db.exp_repo.experiments)
+        assert all(len(key) <= 64 for key in db.bt_repo.sessions)
+
+    def test_default_cipher_loads_encryption_key_from_dotenv(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fernet_key = Fernet.generate_key().decode("utf-8")
+        monkeypatch.delenv("CREDENTIAL_ENCRYPTION_KEY", raising=False)
+        monkeypatch.setattr(
+            "src.server.services.demo_data_seeder.dotenv_values",
+            lambda _path: {"CREDENTIAL_ENCRYPTION_KEY": fernet_key},
+        )
+        db, vcs = _FakeDbManager(), _FakeVcsService()
+        resolver = CloudSecretResolver(
+            secret_provider="gcp",
+            tenant_user_id="demo",
+            backend_overrides=SecretBackendOverrides(
+                gcp_provider=_DictSecretProvider(
+                    {
+                        "mct-tenant-demo-exchange-crypto-dot-com": json.dumps(
+                            {"api_key": "dotenv-api", "secret_key": "dotenv-sec"}
+                        )
+                    }
+                ),
+                env_provider=_DictSecretProvider({}),
+            ),
+        )
+        DemoDataSeeder(
+            db_manager=db,
+            vcs_service=vcs,
+            secret_resolver=resolver,
+            llm_config=_demo_llm_config(),
+        ).seed_if_needed()
+
+        stored = db.exchange_cred_repo.credentials["CRYPTO_DOT_COM"]
+        assert stored.api_key is not None
+        assert stored.api_key.startswith(CredentialCipher.ENCRYPTED_PREFIX)
+        cipher = CredentialCipher(fernet_key)
+        assert cipher.decrypt(stored.api_key) == "dotenv-api"
 
     def test_syncs_cloud_secrets_encrypts_exchanges_and_rotates_on_redeploy(self) -> None:
         db = _FakeDbManager()
@@ -370,8 +618,10 @@ class TestDemoDataSeeder:
         resolver_v1 = CloudSecretResolver(
             secret_provider="gcp",
             tenant_user_id="demo",
-            gcp_provider=_DictSecretProvider(secrets_v1),
-            env_provider=_DictSecretProvider({}),
+            backend_overrides=SecretBackendOverrides(
+                gcp_provider=_DictSecretProvider(secrets_v1),
+                env_provider=_DictSecretProvider({}),
+            ),
         )
 
         first = DemoDataSeeder(
@@ -379,7 +629,7 @@ class TestDemoDataSeeder:
             vcs_service=vcs,
             secret_resolver=resolver_v1,
             llm_config=_demo_llm_config(),
-            credential_cipher=cipher,
+            options=DemoSeedOptions(credential_cipher=cipher),
         ).seed_if_needed()
 
         assert first.seeded_assets == ["BTC_USD", "SOL_USD"]
@@ -408,15 +658,17 @@ class TestDemoDataSeeder:
         resolver_v2 = CloudSecretResolver(
             secret_provider="gcp",
             tenant_user_id="demo",
-            gcp_provider=_DictSecretProvider(secrets_v2),
-            env_provider=_DictSecretProvider({}),
+            backend_overrides=SecretBackendOverrides(
+                gcp_provider=_DictSecretProvider(secrets_v2),
+                env_provider=_DictSecretProvider({}),
+            ),
         )
         second = DemoDataSeeder(
             db_manager=db,
             vcs_service=vcs,
             secret_resolver=resolver_v2,
             llm_config=_demo_llm_config(),
-            credential_cipher=cipher,
+            options=DemoSeedOptions(credential_cipher=cipher),
         ).seed_if_needed()
 
         assert second.seeded_assets == []
@@ -430,10 +682,13 @@ class TestDemoDataSeeder:
             db_manager=db,
             vcs_service=vcs,
             secret_resolver=CloudSecretResolver(
-                secret_provider="env", env_provider=_DictSecretProvider({})
+                secret_provider="env",
+                backend_overrides=SecretBackendOverrides(
+                    env_provider=_DictSecretProvider({})
+                ),
             ),
             llm_config=_demo_llm_config(),
-            seed=42,
+            options=DemoSeedOptions(seed=42),
         ).seed_if_needed()
 
         report_service = ResearchReportService(db_manager=db, vcs_service=vcs)

@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 import os
+from contextlib import nullcontext
+
+from dotenv import load_dotenv
 
 from src.configuration.llm_config import LlmConfig
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.database.tenant_context import TenantContext
 from src.security.credential_cipher import CredentialCipher
 from src.security.secret_resolver import CloudSecretResolver
-from src.server.services.demo_data_seeder import DemoDataSeeder
+from src.server.services.demo_data_seeder import DemoDataSeeder, DemoSeedOptions
 from src.vcs.application.service import VCSService
 
 
@@ -42,12 +44,16 @@ class DemoSeedCli:
             help="Cloud secret backend used to resolve Gemini and exchange credentials.",
         )
         parser.add_argument(
+            "--gcp-project-id",
             "--gcp-project",
+            dest="gcp_project_id",
             default=os.getenv("GCP_PROJECT_ID") or os.getenv("GOOGLE_CLOUD_PROJECT"),
             help="GCP project ID for Secret Manager lookup.",
         )
         parser.add_argument(
+            "--demo-llm-model-id",
             "--gemini-model",
+            dest="demo_llm_model_id",
             default=os.getenv(
                 "DEMO_LLM_MODEL_ID", DemoDataSeeder.DEFAULT_GEMINI_MODEL_ID
             ),
@@ -61,6 +67,7 @@ class DemoSeedCli:
         return parser.parse_args()
 
     def run(self) -> None:
+        load_dotenv(override=False)
         args = self.parse_args()
         db_manager = SqlAlchemyDatabaseManager()
         db_manager.initialize()
@@ -70,16 +77,19 @@ class DemoSeedCli:
         resolver = CloudSecretResolver(
             secret_provider=args.secret_provider,
             tenant_user_id=args.tenant_id,
-            gcp_project_id=args.gcp_project,
+            gcp_project_id=args.gcp_project_id,
         )
         seeder = DemoDataSeeder(
             db_manager=db_manager,
             vcs_service=vcs_service,
             secret_resolver=resolver,
             llm_config=llm_config,
-            credential_cipher=cipher,
-            gemini_model_id=args.gemini_model,
-            seed=args.seed,
+            options=DemoSeedOptions(
+                credential_cipher=cipher,
+                gemini_model_id=args.demo_llm_model_id,
+                seed=args.seed,
+                tenant_user_id=args.tenant_id,
+            ),
         )
         scope_ctx = (
             TenantContext.scope(args.tenant_id) if args.tenant_id else nullcontext()

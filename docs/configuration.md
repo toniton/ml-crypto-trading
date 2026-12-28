@@ -97,6 +97,7 @@ When `--seed-demo-data=true` is enabled (requires `--simulated=true`), `DemoData
     --value '{"api_key":"...","secret_key":"..."}'
   ```
 - **Optional overrides**: Set `DEMO_GEMINI_API_KEY_SECRET` (supports `gcp-sm://`, `aws-ssm://`, or `env://` URIs), `DEMO_LLM_MODEL_ID` (default `gemini-3-flash`), `DEMO_LLM_DAILY_COST_LIMIT` (default `2.00`), and `DEMO_LLM_MONTHLY_COST_LIMIT` (default `25.00`).
+- **Multi-tenant note**: When `TENANT_USER_ID` is non-default, demo research IDs and VCS metadata are namespaced per tenant to avoid key collisions; however, `llm_credentials` active-model uniqueness is database-global, so separate tenant databases are still recommended for full isolation.
 
 ### Backtest Configuration
 

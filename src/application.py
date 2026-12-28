@@ -81,7 +81,7 @@ from src.security.secret_resolver import CloudSecretResolver
 from src.server.server import ApiServer
 from src.server.services.conversation_service import ConversationService
 from src.server.services.dataset_service import DatasetService
-from src.server.services.demo_data_seeder import DemoDataSeeder
+from src.server.services.demo_data_seeder import DemoDataSeeder, DemoSeedOptions
 from src.server.timeline_projector import TimelineProjector
 from src.trading.activity import AssetActivityTracker
 from src.trading.live_trading_scheduler import LiveTradingScheduler
@@ -314,8 +314,11 @@ class Application(ApplicationLoggingMixin):
                 vcs_service=self._vcs,
                 secret_resolver=resolver,
                 llm_config=self._llm_config,
-                credential_cipher=cipher,
-                gemini_model_id=self._application_config.demo_llm_model_id,
+                options=DemoSeedOptions(
+                    credential_cipher=cipher,
+                    gemini_model_id=self._application_config.demo_llm_model_id,
+                    tenant_user_id=self._environment_config.tenant_user_id,
+                ),
             ).seed_if_needed()
             self.app_logger.info(
                 "Demo seed complete (version=%s, seeded=%s, skipped=%s, "

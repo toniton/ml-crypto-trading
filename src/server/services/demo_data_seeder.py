@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import math
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-import math
-import os
 from typing import Optional
 
 import numpy as np
+from dotenv import dotenv_values
 
 from api.interfaces.backtest_request import (
     BacktestDataSourceRequest,
@@ -44,13 +46,26 @@ from src.database.repositories.providers.postgres_trade_repository import (
 from src.database.repositories.providers.postgres_walk_forward_repository import (
     PostgresWalkForwardRepository,
 )
+from src.database.tenant_context import TenantContext
 from src.entities.llm_token_budget import LlmTokenBudget
 from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.security.credential_cipher import CredentialCipher
 from src.security.secret_resolver import CloudSecretResolver
 from src.vcs.application.service import VCSService
+from src.vcs.core.serializer import Serializer
+from src.vcs.domain import Commit
 from src.vcs.domain.exceptions import VcsError
+
+
+@dataclass(frozen=True)
+class DemoSeedOptions:
+    """Optional configuration controlling demo seeding behavior."""
+
+    credential_cipher: Optional[CredentialCipher] = None
+    gemini_model_id: str = "gemini-3-flash"
+    seed: int = 42
+    tenant_user_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -107,31 +122,58 @@ class DemoDataSeeder(ApplicationLoggingMixin):
         "equity * 0.1 / close))"
     )
 
-    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def __init__(
         self,
         db_manager: DatabaseManager,
         vcs_service: VCSService,
         secret_resolver: Optional[CloudSecretResolver] = None,
         llm_config: Optional[LlmConfig] = None,
-        credential_cipher: Optional[CredentialCipher] = None,
-        gemini_model_id: str = DEFAULT_GEMINI_MODEL_ID,
-        seed: int = 42,
+        options: Optional[DemoSeedOptions] = None,
     ) -> None:
+        opts = options or DemoSeedOptions()
         self._db_manager = db_manager
         self._vcs = vcs_service
         self._secret_resolver = secret_resolver or CloudSecretResolver()
         self._llm_config = llm_config or LlmConfig()
-        self._cipher = credential_cipher or CredentialCipher(
-            os.getenv("CREDENTIAL_ENCRYPTION_KEY")
-        )
+        self._cipher = opts.credential_cipher or self._build_default_cipher()
         self._gemini_model_id = (
-            gemini_model_id.strip() if gemini_model_id else self.DEFAULT_GEMINI_MODEL_ID
+            opts.gemini_model_id.strip()
+            if opts.gemini_model_id
+            else self.DEFAULT_GEMINI_MODEL_ID
         )
-        self._seed = int(seed)
+        self._seed = int(opts.seed)
+        raw_tenant = (
+            opts.tenant_user_id
+            or self._secret_resolver.tenant_user_id
+            or TenantContext.get_current_tenant_id()
+        ).strip()
+        self._tenant_id = raw_tenant or TenantContext.DEFAULT_TENANT_ID
+        self._id_prefix = (
+            ""
+            if self._tenant_id == TenantContext.DEFAULT_TENANT_ID
+            else (
+                f"t_{hashlib.sha256(self._tenant_id.encode('utf-8')).hexdigest()[:8]}_"
+            )
+        )
+
+    @staticmethod
+    def _build_default_cipher() -> CredentialCipher:
+        env_key = os.getenv("CREDENTIAL_ENCRYPTION_KEY")
+        if env_key and env_key.strip():
+            return CredentialCipher(env_key)
+        try:
+            dotenv_key = dotenv_values(".env").get("CREDENTIAL_ENCRYPTION_KEY")
+        except OSError:
+            dotenv_key = None
+        if isinstance(dotenv_key, str) and dotenv_key.strip():
+            return CredentialCipher(dotenv_key)
+        return CredentialCipher(None)
+
+    def _scoped_id(self, base_id: str) -> str:
+        return f"{self._id_prefix}{base_id}"
 
     def seed_if_needed(self, force: bool = False) -> DemoSeedSummary:
         """Seed deterministic demo VCS config, credentials, AI model, and research data."""
-        rng = np.random.default_rng(self._seed)
         validated_commit, head_commit = self._ensure_demo_commits(force=force)
         configured_exchanges = self._sync_exchange_credentials()
         active_model_id, llm_source = self._sync_gemini_model_and_budget(force=force)
@@ -139,13 +181,14 @@ class DemoDataSeeder(ApplicationLoggingMixin):
         seeded: list[str] = []
         skipped: list[str] = []
         commit_hashes: dict[str, str] = {}
-        for spec in self._build_asset_specs():
+        for idx, spec in enumerate(self._build_asset_specs()):
             base_commit = validated_commit if spec.use_diverged_commit else head_commit
             commit_hashes[spec.ticker_symbol] = base_commit
             if not force and self._experiment_matches_version(spec.experiment_id):
                 skipped.append(spec.ticker_symbol)
                 continue
-            self._seed_asset(spec=spec, base_commit=base_commit, rng=rng)
+            asset_rng = np.random.default_rng([self._seed, idx])
+            self._seed_asset(spec=spec, base_commit=base_commit, rng=asset_rng)
             seeded.append(spec.ticker_symbol)
 
         return DemoSeedSummary(
@@ -158,14 +201,13 @@ class DemoDataSeeder(ApplicationLoggingMixin):
             seed_version=self.SEED_VERSION,
         )
 
-    @classmethod
-    def _build_asset_specs(cls) -> tuple[_AssetSeedSpec, ...]:
+    def _build_asset_specs(self) -> tuple[_AssetSeedSpec, ...]:
         return (
             _AssetSeedSpec(
                 ticker_symbol="BTC_USD",
-                experiment_id=cls.BTC_EXPERIMENT_ID,
+                experiment_id=self._scoped_id(self.BTC_EXPERIMENT_ID),
                 experiment_name="Demo BTC_USD Research Suite",
-                walk_forward_id="demo_wf_btc_usd",
+                walk_forward_id=self._scoped_id("demo_wf_btc_usd"),
                 base_price=95_000.0,
                 bar_notional_volume=25_000_000.0,
                 bar_step_amp=0.008,
@@ -187,9 +229,9 @@ class DemoDataSeeder(ApplicationLoggingMixin):
             ),
             _AssetSeedSpec(
                 ticker_symbol="SOL_USD",
-                experiment_id=cls.SOL_EXPERIMENT_ID,
+                experiment_id=self._scoped_id(self.SOL_EXPERIMENT_ID),
                 experiment_name="Demo SOL_USD Overfit Warning Suite",
-                walk_forward_id="demo_wf_sol_usd",
+                walk_forward_id=self._scoped_id("demo_wf_sol_usd"),
                 base_price=180.0,
                 bar_notional_volume=120_000.0,
                 bar_step_amp=0.018,
@@ -298,33 +340,75 @@ class DemoDataSeeder(ApplicationLoggingMixin):
         }
         return TradingConfig.model_validate(raw_config)
 
-    def _ensure_demo_commits(self, force: bool = False) -> tuple[str, str]:
-        if not force:
-            try:
-                head_commit = self._vcs.head("HEAD")
-                validated_hash = head_commit.parent_hash or head_commit.hash
-                return validated_hash, head_commit.hash
-            except VcsError:
-                pass
+    def _commit_metadata(self, role: str) -> dict[str, str]:
+        metadata = {"seed_version": self.SEED_VERSION, "role": role}
+        if self._tenant_id != TenantContext.DEFAULT_TENANT_ID:
+            metadata["tenant_id"] = self._tenant_id
+        return metadata
 
+    def _is_current_demo_head(
+        self,
+        head_commit: Commit,
+        validated_cfg: TradingConfig,
+        head_cfg: TradingConfig,
+        force: bool,
+    ) -> bool:
+        if head_commit.metadata.get("seed_version") != self.SEED_VERSION:
+            return False
+        if head_commit.metadata.get("role") != "head":
+            return False
+        if head_commit.parent_hash is None:
+            return False
+        if (
+            self._tenant_id != TenantContext.DEFAULT_TENANT_ID
+            and head_commit.metadata.get("tenant_id") != self._tenant_id
+        ):
+            return False
+        if not force:
+            return True
+        return (
+            self._vcs.checkout(head_commit.hash)
+            == Serializer.to_canonical_dict(head_cfg)
+            and self._vcs.checkout(head_commit.parent_hash)
+            == Serializer.to_canonical_dict(validated_cfg)
+        )
+
+    def _ensure_demo_commits(self, force: bool = False) -> tuple[str, str]:
         validated_cfg = self._build_demo_trading_config(sol_buy_consensus=1.0)
         head_cfg = self._build_demo_trading_config(sol_buy_consensus=1.1)
+
+        existing_head: Optional[Commit] = None
+        try:
+            existing_head = self._vcs.head("HEAD")
+        except VcsError:
+            existing_head = None
+
+        if existing_head is not None and self._is_current_demo_head(
+            existing_head, validated_cfg, head_cfg, force=force
+        ):
+            assert existing_head.parent_hash is not None
+            return existing_head.parent_hash, existing_head.hash
+
+        # Keep fixed timestamps only for a fresh repo so re-seeding on top of
+        # an existing HEAD never produces backdated commits.
+        validated_ts = self.VALIDATED_COMMIT_DT if existing_head is None else None
+        head_ts = self.HEAD_COMMIT_DT if existing_head is None else None
 
         validated = self._vcs.commit(
             validated_cfg,
             author="demo-seeder",
             message="Seed deterministic demo trading configuration (validated)",
             ref="HEAD",
-            metadata={"seed_version": self.SEED_VERSION, "role": "validated"},
-            timestamp=self.VALIDATED_COMMIT_DT,
+            metadata=self._commit_metadata("validated"),
+            timestamp=validated_ts,
         )
         head = self._vcs.commit(
             head_cfg,
             author="demo-seeder",
             message="Seed deterministic demo trading configuration (head)",
             ref="HEAD",
-            metadata={"seed_version": self.SEED_VERSION, "role": "head"},
-            timestamp=self.HEAD_COMMIT_DT,
+            metadata=self._commit_metadata("head"),
+            timestamp=head_ts,
         )
         return validated.hash, head.hash
 
@@ -372,13 +456,14 @@ class DemoDataSeeder(ApplicationLoggingMixin):
             )
         api_key, source = self._secret_resolver.resolve_gemini_api_key()
         with self._db_manager.get_unit_of_work() as uow:
-            cred_repo = uow.get_repository(PostgresLlmCredentialRepository)
-            cred_repo.save_credential(
-                model_id=model_cfg.model_id,
-                provider=LlmProvider.GEMINI.value,
-                api_key=api_key,
-                is_active=True,
-            )
+            if api_key is not None:
+                cred_repo = uow.get_repository(PostgresLlmCredentialRepository)
+                cred_repo.save_credential(
+                    model_id=model_cfg.model_id,
+                    provider=LlmProvider.GEMINI.value,
+                    api_key=api_key,
+                    is_active=True,
+                )
             budget_repo = uow.get_repository(PostgresLlmTokenBudgetRepository)
             existing_budget = budget_repo.get_by_model_id(model_cfg.model_id)
             if force or existing_budget is None:
@@ -399,6 +484,13 @@ class DemoDataSeeder(ApplicationLoggingMixin):
                         currency="USD",
                     )
                 )
+        if api_key is None:
+            self.app_logger.warning(
+                "No Gemini API key resolved for demo model '%s'; skipping activation "
+                "to preserve any existing active LLM.",
+                model_cfg.model_id,
+            )
+            return None, "none"
         self.app_logger.info(
             "Activated demo Gemini model '%s' (key source=%s).",
             model_cfg.model_id,
@@ -447,7 +539,9 @@ class DemoDataSeeder(ApplicationLoggingMixin):
             trade_repo = uow.get_repository(PostgresTradeRepository)
 
             for idx, cid in enumerate(spec.candidate_ids):
-                session_id = f"demo_bt_{spec.ticker_symbol.lower()}_{cid}"
+                session_id = self._scoped_id(
+                    f"demo_bt_{spec.ticker_symbol.lower()}_{cid}"
+                )
                 result, metrics = self._build_candidate_result(
                     spec, cid, session_id, idx, market_bars, bar_returns, rng
                 )
@@ -469,18 +563,19 @@ class DemoDataSeeder(ApplicationLoggingMixin):
                     spec, cid, metrics, rng
                 )
 
+            branch_id = self._scoped_id(f"demo_branch_{spec.ticker_symbol.lower()}")
             exp_repo.save_experiment(
                 experiment_id=spec.experiment_id,
                 name=spec.experiment_name,
                 ticker_symbol=spec.ticker_symbol,
-                branch_id=f"demo_branch_{spec.ticker_symbol.lower()}",
+                branch_id=branch_id,
                 base_commit_hash=base_commit,
                 status="COMPLETED",
                 spec={
                     "name": spec.experiment_name,
                     "ticker_symbol": spec.ticker_symbol,
                     "base_commit_hash": base_commit,
-                    "branch_id": f"demo_branch_{spec.ticker_symbol.lower()}",
+                    "branch_id": branch_id,
                     "seed_version": self.SEED_VERSION,
                 },
                 run_bindings=bindings,
@@ -668,10 +763,12 @@ class DemoDataSeeder(ApplicationLoggingMixin):
             ts = float(self.BASE_TIMESTAMP + i * 8 * self.HOUR_SECONDS)
             trades.append(
                 Trade.create(
-                    trade_id=f"demo_sim_{spec.ticker_symbol.lower()}_{candidate_id}_{i}",
+                    trade_id=self._scoped_id(
+                        f"demo_sim_{spec.ticker_symbol.lower()}_{candidate_id}_{i}"
+                    ),
                     ticker_symbol=spec.ticker_symbol,
-                    entry_order_uuid=f"demo_se_{candidate_id}_{i}",
-                    exit_order_uuid=f"demo_sx_{candidate_id}_{i}",
+                    entry_order_uuid=self._scoped_id(f"demo_se_{candidate_id}_{i}"),
+                    exit_order_uuid=self._scoped_id(f"demo_sx_{candidate_id}_{i}"),
                     entry_price=Decimal(f"{entry_p:.4f}"),
                     exit_price=Decimal(f"{exit_p:.4f}"),
                     quantity=Decimal(f"{qty_val:.6f}"),
@@ -709,10 +806,16 @@ class DemoDataSeeder(ApplicationLoggingMixin):
             ts = start_ts + i * 2 * self.HOUR_SECONDS
             trades.append(
                 Trade.create(
-                    trade_id=f"demo_live_{spec.ticker_symbol.lower()}_{i}",
+                    trade_id=self._scoped_id(
+                        f"demo_live_{spec.ticker_symbol.lower()}_{i}"
+                    ),
                     ticker_symbol=spec.ticker_symbol,
-                    entry_order_uuid=f"demo_le_{spec.ticker_symbol.lower()}_{i}",
-                    exit_order_uuid=f"demo_lx_{spec.ticker_symbol.lower()}_{i}",
+                    entry_order_uuid=self._scoped_id(
+                        f"demo_le_{spec.ticker_symbol.lower()}_{i}"
+                    ),
+                    exit_order_uuid=self._scoped_id(
+                        f"demo_lx_{spec.ticker_symbol.lower()}_{i}"
+                    ),
                     entry_price=Decimal(f"{entry_p:.4f}"),
                     exit_price=Decimal(f"{exit_p:.4f}"),
                     quantity=Decimal(f"{qty:.6f}"),

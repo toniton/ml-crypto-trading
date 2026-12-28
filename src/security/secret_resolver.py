@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass, field
 import importlib
 import json
 import os
 import re
+from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
-import google.auth
-from google.auth.transport.requests import Request as GoogleAuthRequest
 import requests
 
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
@@ -24,6 +22,34 @@ class SecretProvider(Protocol):
 
     def get_secret(self, name: str) -> Optional[str]:
         """Return the trimmed secret value, or None when absent."""
+
+
+class _RefreshableCredentials(Protocol):
+    token: Optional[str]
+    valid: bool
+
+    def refresh(self, request: object) -> None:
+        """Refresh the OAuth access token."""
+
+
+class _SsmExceptions(Protocol):
+    ParameterNotFound: type[BaseException]
+
+
+class _SsmClient(Protocol):
+    exceptions: _SsmExceptions
+
+    def get_parameter(self, **kwargs: object) -> dict[str, object]:
+        """Retrieve a parameter from AWS SSM Parameter Store."""
+
+
+@dataclass(frozen=True)
+class SecretBackendOverrides:
+    """Optional provider overrides for dependency injection and testing."""
+
+    gcp_provider: Optional[SecretProvider] = None
+    aws_provider: Optional[SecretProvider] = None
+    env_provider: Optional[SecretProvider] = None
 
 
 @dataclass(frozen=True)
@@ -65,20 +91,42 @@ class GcpSecretManagerProvider(ApplicationLoggingMixin):
         ).strip()
         self._project_id = (project_id or env_project).strip() or None
         self._timeout_seconds = float(timeout_seconds)
+        self._credentials: Optional[_RefreshableCredentials] = None
+        self._detected_project: Optional[str] = None
 
     def _acquire_token_and_project(self) -> tuple[str, Optional[str]]:
-        credentials, detected_project = google.auth.default(
-            scopes=[_CLOUD_PLATFORM_SCOPE]
-        )
-        credentials.refresh(GoogleAuthRequest())
-        token = credentials.token
+        if self._credentials is None:
+            try:
+                google_auth = importlib.import_module("google.auth")
+            except ImportError as exc:
+                raise RuntimeError(
+                    "google-auth is required for GCP Secret Manager lookups."
+                ) from exc
+            credentials, detected_project = google_auth.default(
+                scopes=[_CLOUD_PLATFORM_SCOPE]
+            )
+            self._credentials = credentials
+            self._detected_project = (
+                detected_project.strip()
+                if isinstance(detected_project, str) and detected_project.strip()
+                else None
+            )
+
+        if not self._credentials.valid or not self._credentials.token:
+            try:
+                auth_requests = importlib.import_module(
+                    "google.auth.transport.requests"
+                )
+            except ImportError as exc:
+                raise RuntimeError(
+                    "google-auth is required for GCP Secret Manager lookups."
+                ) from exc
+            self._credentials.refresh(auth_requests.Request())
+
+        token = self._credentials.token
         if not isinstance(token, str) or not token.strip():
             raise RuntimeError("GCP ADC returned an empty access token.")
-        project = self._project_id or (
-            detected_project.strip()
-            if isinstance(detected_project, str) and detected_project.strip()
-            else None
-        )
+        project = self._project_id or self._detected_project
         return token, project
 
     def _build_resource_path(self, name: str, project_id: Optional[str]) -> str:
@@ -129,9 +177,11 @@ class AwsSsmSecretProvider(ApplicationLoggingMixin):
             os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or ""
         ).strip()
         self._region_name = (region_name or env_region).strip() or None
+        self._client: Optional[_SsmClient] = None
 
-    def get_secret(self, name: str) -> Optional[str]:
-        """Fetch a decrypted SSM parameter; returns None when missing or unavailable."""
+    def _get_client(self, name: str) -> Optional[_SsmClient]:
+        if self._client is not None:
+            return self._client
         try:
             boto3 = importlib.import_module("boto3")
         except ImportError:
@@ -139,11 +189,17 @@ class AwsSsmSecretProvider(ApplicationLoggingMixin):
                 "boto3 is not installed; skipping AWS SSM lookup for '%s'.", name
             )
             return None
-
         client_kwargs = (
             {"region_name": self._region_name} if self._region_name else {}
         )
-        client = boto3.client("ssm", **client_kwargs)
+        self._client = boto3.client("ssm", **client_kwargs)
+        return self._client
+
+    def get_secret(self, name: str) -> Optional[str]:
+        """Fetch a decrypted SSM parameter; returns None when missing or unavailable."""
+        client = self._get_client(name)
+        if client is None:
+            return None
         try:
             result = client.get_parameter(Name=name, WithDecryption=True)
         except client.exceptions.ParameterNotFound:
@@ -209,16 +265,15 @@ class CloudSecretResolver(ApplicationLoggingMixin):
         ),
     }
 
-    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def __init__(
         self,
         secret_provider: str = "auto",
         tenant_user_id: Optional[str] = None,
         gcp_project_id: Optional[str] = None,
         aws_region: Optional[str] = None,
-        gcp_provider: Optional[SecretProvider] = None,
-        aws_provider: Optional[SecretProvider] = None,
-        env_provider: Optional[SecretProvider] = None,
+        backend_overrides: Optional[SecretBackendOverrides] = None,
     ) -> None:
+        overrides = backend_overrides or SecretBackendOverrides()
         raw_mode = (secret_provider or "auto").strip().lower()
         self._mode = raw_mode if raw_mode in ("gcp", "aws_ssm", "env", "auto") else "auto"
         raw_tenant = (
@@ -228,25 +283,33 @@ class CloudSecretResolver(ApplicationLoggingMixin):
         ).strip()
         self._tenant_user_id = raw_tenant or "default"
         self._safe_tenant_id = self.sanitize_tenant_id(self._tenant_user_id)
-        self._gcp_provider: SecretProvider = gcp_provider or GcpSecretManagerProvider(
-            project_id=gcp_project_id
+        self._gcp_provider: SecretProvider = (
+            overrides.gcp_provider
+            or GcpSecretManagerProvider(project_id=gcp_project_id)
         )
-        self._aws_provider: SecretProvider = aws_provider or AwsSsmSecretProvider(
-            region_name=aws_region
+        self._aws_provider: SecretProvider = (
+            overrides.aws_provider or AwsSsmSecretProvider(region_name=aws_region)
         )
-        self._env_provider: SecretProvider = env_provider or EnvSecretProvider()
+        self._env_provider: SecretProvider = (
+            overrides.env_provider or EnvSecretProvider()
+        )
         self._has_gcp_hint = bool(
-            gcp_provider is not None
+            overrides.gcp_provider is not None
             or gcp_project_id
             or os.getenv("GCP_PROJECT_ID")
             or os.getenv("GOOGLE_CLOUD_PROJECT")
         )
         self._has_aws_hint = bool(
-            aws_provider is not None
+            overrides.aws_provider is not None
             or aws_region
             or os.getenv("AWS_REGION")
             or os.getenv("AWS_DEFAULT_REGION")
         )
+
+    @property
+    def tenant_user_id(self) -> str:
+        """Return the resolved tenant identifier used for secret names."""
+        return self._tenant_user_id
 
     @classmethod
     def sanitize_tenant_id(cls, tenant_id: str) -> str:
@@ -317,6 +380,11 @@ class CloudSecretResolver(ApplicationLoggingMixin):
             val, source = self.resolve_uri_or_name(explicit)
             if val:
                 return val, source
+            self.app_logger.warning(
+                "Explicit Gemini secret override '%s' could not be resolved; "
+                "falling back to default lookup order.",
+                explicit,
+            )
 
         for label, provider in self._active_cloud_backends():
             names = (

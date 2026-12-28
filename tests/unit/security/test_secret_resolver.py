@@ -13,7 +13,27 @@ from src.security.secret_resolver import (
     AwsSsmSecretProvider,
     CloudSecretResolver,
     GcpSecretManagerProvider,
+    SecretBackendOverrides,
 )
+
+
+def _install_fake_google_auth(
+    monkeypatch: pytest.MonkeyPatch,
+    default_fn: object,
+    request_cls: type = MagicMock,
+) -> None:
+    google_pkg = types.ModuleType("google")
+    google_auth = types.ModuleType("google.auth")
+    google_auth.default = default_fn  # type: ignore[attr-defined]
+    transport_pkg = types.ModuleType("google.auth.transport")
+    transport_requests = types.ModuleType("google.auth.transport.requests")
+    transport_requests.Request = request_cls  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", google_pkg)
+    monkeypatch.setitem(sys.modules, "google.auth", google_auth)
+    monkeypatch.setitem(sys.modules, "google.auth.transport", transport_pkg)
+    monkeypatch.setitem(
+        sys.modules, "google.auth.transport.requests", transport_requests
+    )
 
 
 class _DictSecretProvider:
@@ -30,9 +50,9 @@ class TestGcpSecretManagerProvider:
     ) -> None:
         creds = MagicMock()
         creds.token = "fake-oauth-token"
-        monkeypatch.setattr(
-            "src.security.secret_resolver.google.auth.default",
-            lambda scopes: (creds, "detected-proj"),
+        creds.valid = True
+        _install_fake_google_auth(
+            monkeypatch, lambda scopes: (creds, "detected-proj")
         )
         encoded = base64.b64encode(b"my-gemini-key\n").decode("utf-8")
         response = MagicMock()
@@ -50,15 +70,48 @@ class TestGcpSecretManagerProvider:
             "projects/my-gcp-project/secrets/mct-demo-gemini-api-key/versions/latest:access"
         )
 
+    def test_caches_adc_credentials_and_refreshes_when_invalid(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        creds = MagicMock()
+        creds.token = "cached-token"
+        creds.valid = False
+        default_mock = MagicMock(return_value=(creds, "detected-proj"))
+        _install_fake_google_auth(monkeypatch, default_mock)
+
+        def _mark_valid(_request: object) -> None:
+            creds.valid = True
+            creds.token = "fresh-token"
+
+        creds.refresh.side_effect = _mark_valid
+
+        encoded = base64.b64encode(b"val").decode("utf-8")
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"payload": {"data": encoded}}
+        monkeypatch.setattr(
+            "src.security.secret_resolver.requests.get", lambda *_a, **_kw: response
+        )
+
+        provider = GcpSecretManagerProvider(project_id="proj")
+        assert provider.get_secret("s1") == "val"
+        assert provider.get_secret("s2") == "val"
+        assert default_mock.call_count == 1
+        assert creds.refresh.call_count == 1
+
+        # Token expires -> refresh once more without calling google.auth.default again
+        creds.valid = False
+        assert provider.get_secret("s3") == "val"
+        assert default_mock.call_count == 1
+        assert creds.refresh.call_count == 2
+
     def test_returns_none_on_404_and_sanitizes_http_errors(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         creds = MagicMock()
         creds.token = "super-secret-bearer-token"
-        monkeypatch.setattr(
-            "src.security.secret_resolver.google.auth.default",
-            lambda scopes: (creds, "proj"),
-        )
+        creds.valid = True
+        _install_fake_google_auth(monkeypatch, lambda scopes: (creds, "proj"))
         not_found = MagicMock()
         not_found.status_code = 404
         monkeypatch.setattr(
@@ -91,12 +144,14 @@ class TestAwsSsmSecretProvider:
             {"Parameter": {"Value": " ssm-secret-value "}},
             _ParamNotFound("missing"),
         ]
-        fake_boto3 = types.SimpleNamespace(client=lambda *_a, **_kw: client)
+        client_factory = MagicMock(return_value=client)
+        fake_boto3 = types.SimpleNamespace(client=client_factory)
         monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
 
         provider = AwsSsmSecretProvider(region_name="eu-west-1")
         assert provider.get_secret("/mct/tenants/demo/gemini_api_key") == "ssm-secret-value"
         assert provider.get_secret("/mct/tenants/demo/missing") is None
+        assert client_factory.call_count == 1
 
 
 class TestCloudSecretResolver:
@@ -115,8 +170,10 @@ class TestCloudSecretResolver:
         resolver = CloudSecretResolver(
             secret_provider="gcp",
             tenant_user_id="demo.user",
-            gcp_provider=gcp,
-            env_provider=env,
+            backend_overrides=SecretBackendOverrides(
+                gcp_provider=gcp,
+                env_provider=env,
+            ),
         )
         key, source = resolver.resolve_gemini_api_key()
         assert key == "shared-demo-key"
@@ -125,8 +182,10 @@ class TestCloudSecretResolver:
         resolver_match = CloudSecretResolver(
             secret_provider="gcp",
             tenant_user_id="demo_user",
-            gcp_provider=gcp,
-            env_provider=env,
+            backend_overrides=SecretBackendOverrides(
+                gcp_provider=gcp,
+                env_provider=env,
+            ),
         )
         assert resolver_match.resolve_gemini_api_key() == (
             "tenant-gcp-key",
@@ -138,6 +197,31 @@ class TestCloudSecretResolver:
         )
         assert explicit_key == "env-key"
         assert explicit_src == "env"
+
+    def test_warns_when_explicit_override_misses_and_falls_back(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        resolver = CloudSecretResolver(
+            secret_provider="gcp",
+            tenant_user_id="demo",
+            backend_overrides=SecretBackendOverrides(
+                gcp_provider=_DictSecretProvider(
+                    {"mct-demo-gemini-api-key": "fallback-key"}
+                ),
+                env_provider=_DictSecretProvider({}),
+            ),
+        )
+        warnings: list[str] = []
+        monkeypatch.setattr(
+            resolver.app_logger,
+            "warning",
+            lambda msg, *args: warnings.append(msg % args if args else msg),
+        )
+        key, source = resolver.resolve_gemini_api_key(
+            override_ref="gcp-sm://does-not-exist"
+        )
+        assert (key, source) == ("fallback-key", "gcp_secret_manager")
+        assert any("does-not-exist" in msg for msg in warnings)
 
     def test_resolves_exchange_json_bundle_and_split_keys(self) -> None:
         payload = json.dumps(
@@ -160,8 +244,10 @@ class TestCloudSecretResolver:
         resolver = CloudSecretResolver(
             secret_provider="gcp",
             tenant_user_id="demo",
-            gcp_provider=gcp,
-            env_provider=_DictSecretProvider({}),
+            backend_overrides=SecretBackendOverrides(
+                gcp_provider=gcp,
+                env_provider=_DictSecretProvider({}),
+            ),
         )
 
         cdc = resolver.resolve_exchange_credentials("CRYPTO_DOT_COM")
