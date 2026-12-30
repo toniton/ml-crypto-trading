@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Callable, Optional
 
 from api.interfaces.asset import Asset
+from api.interfaces.timeframe import Timeframe
 from api.interfaces.backtest_request import (
     BacktestDataSourceRequest,
     BacktestDataSourceType,
@@ -84,15 +85,23 @@ class WalkForwardRunner(ApplicationLoggingMixin):
 
         # 1. Resolve dataset
         source_type_val = spec.data_source.source_type.value
-        ds_type = (
-            BacktestDataSourceType.MARKET_DATA
-            if source_type_val in ("recorded_market_data", "market_data")
-            else BacktestDataSourceType.CSV
-        )
+        selected_timeframe: Optional[Timeframe] = None
+        if source_type_val in ("recorded_market_data", "market_data"):
+            ds_type = BacktestDataSourceType.MARKET_DATA
+        elif source_type_val == "alpaca":
+            ds_type = BacktestDataSourceType.ALPACA
+            selected_timeframe = (
+                Timeframe(spec.data_source.timeframe.strip().upper())
+                if spec.data_source.timeframe
+                else asset.candles_timeframe
+            )
+        else:
+            ds_type = BacktestDataSourceType.CSV
         ds_req = BacktestDataSourceRequest(
             source_type=ds_type,
             source_id=spec.data_source.dataset_id,
             path=spec.data_source.path,
+            timeframe=selected_timeframe,
         )
         source = self._resolver.resolve(ds_req)
         full_request = BacktestRequest(

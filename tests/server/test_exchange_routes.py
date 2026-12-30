@@ -78,7 +78,12 @@ class TestExchangeRoutes:
         providers = {item["provider"]: item for item in list_resp.json()["exchanges"]}
         assert "REVOLUT_X" in providers
         assert providers["REVOLUT_X"]["auth_type"] == "ed25519"
+        assert providers["REVOLUT_X"]["market_type"] == "crypto"
         assert providers["REVOLUT_X"]["has_credentials"] is False
+        assert "ALPACA" in providers
+        assert providers["ALPACA"]["market_type"] == "tradfi"
+        assert providers["ALPACA"]["supports_trading_mode"] is True
+        assert providers["ALPACA"]["supports_data_feed"] is True
 
         save_resp = client.post(
             "/api/v1/exchanges/credentials",

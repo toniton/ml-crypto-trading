@@ -168,4 +168,8 @@ class BacktestService(AgentLoggingMixin):
             return BacktestDataSourceRequest(
                 source_type=BacktestDataSourceType.MARKET_DATA
             )
+        if source_type == BacktestDataSourceType.ALPACA:
+            return BacktestDataSourceRequest(
+                source_type=BacktestDataSourceType.ALPACA
+            )
         raise ValueError(f"Unsupported data source type: {source_type}")

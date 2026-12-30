@@ -38,6 +38,14 @@ class RevolutXCredentials(ExchangeCredentials):
         return None
 
 
+class AlpacaCredentials(ExchangeCredentials):
+    """Credentials and runtime options for Alpaca Markets (stocks, ETFs, crypto)."""
+
+    trading_mode: Optional[str] = None
+    data_feed: Optional[str] = None
+    extended_hours: Optional[bool] = None
+
+
 class CCXTProviderSettings(BaseModel):
     binance: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
     kraken: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
@@ -67,6 +75,7 @@ class EnvironmentConfig(BaseSettings):
     database_connection_host: str = Field()
     crypto_dot_com: Optional[ExchangeCredentials] = None
     revolut_x: Optional[RevolutXCredentials] = None
+    alpaca: Optional[AlpacaCredentials] = None
     credential_encryption_key: Optional[SecretStr] = None
     postgres_user: Optional[str] = None
     postgres_database: Optional[str] = None

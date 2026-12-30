@@ -24,6 +24,7 @@ class ExchangeProvidersEnum(Enum):
     CCXT_BYBIT = "CCXT_BYBIT"
     CCXT_KUCOIN = "CCXT_KUCOIN"
     REVOLUT_X = "REVOLUT_X"
+    ALPACA = "ALPACA"
     BACKTEST = "BACKTEST"
 
 

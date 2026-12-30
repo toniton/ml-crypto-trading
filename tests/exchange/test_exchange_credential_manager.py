@@ -401,3 +401,67 @@ class TestExchangeCredentialManager:
 
         with pytest.raises(ValueError):
             offline_manager.validate_instrument("REVOLUT_X", "   ")
+
+    def test_alpaca_provider_spec_validation_env_fallback_and_connection(self) -> None:
+        db = _SqliteDbManager()
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=self._build_env_config(),
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+        statuses = {item["provider"]: item for item in manager.list_providers_status()}
+        assert "ALPACA" in statuses
+        assert statuses["ALPACA"]["market_type"] == "tradfi"
+        assert statuses["ALPACA"]["supports_trading_mode"] is True
+        assert statuses["ALPACA"]["supports_data_feed"] is True
+        assert statuses["CRYPTO_DOT_COM"]["market_type"] == "crypto"
+
+        with pytest.raises(ValueError, match="trading_mode"):
+            manager.save_credential(
+                provider="ALPACA",
+                api_key="alp-key",
+                secret_key="alp-secret",
+                extra_config={"trading_mode": "margin"},
+            )
+        with pytest.raises(ValueError, match="data_feed"):
+            manager.save_credential(
+                provider="ALPACA",
+                api_key="alp-key",
+                secret_key="alp-secret",
+                extra_config={"data_feed": "nasdaq"},
+            )
+
+        saved = manager.save_credential(
+            provider="ALPACA",
+            api_key="alp-key-1234",
+            secret_key="alp-secret-5678",
+            extra_config={
+                "trading_mode": "paper",
+                "data_feed": "iex",
+                "extended_hours": True,
+            },
+        )
+        assert saved["extra_config"] == {
+            "trading_mode": "paper",
+            "data_feed": "iex",
+            "extended_hours": True,
+        }
+
+        with patch(
+                "src.exchange.managers.exchange_credential_manager.RequestHelper.execute_request",
+                return_value={"status": "ACTIVE"},
+        ) as mock_exec:
+            res = manager.test_connection("ALPACA")
+            assert res["status"] == "connected"
+            assert "Paper mode" in res["message"]
+            assert mock_exec.call_args[0][0].full_url.startswith(
+                "https://paper-api.alpaca.markets/v2/account"
+            )
+
+        with patch(
+                "src.exchange.managers.exchange_credential_manager.RequestHelper.execute_request",
+                return_value={"status": "ACCOUNT_BLOCKED"},
+        ):
+            blocked = manager.test_connection("ALPACA")
+            assert blocked["status"] == "error"
+            assert "ACCOUNT_BLOCKED" in blocked["message"]

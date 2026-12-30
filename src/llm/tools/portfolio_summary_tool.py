@@ -20,7 +20,7 @@ class PortfolioSummaryInput(BaseModel):
         default=None,
         description=(
             "Filter by specific exchange (e.g. 'CRYPTO_DOT_COM', 'REVOLUT_X', "
-            "'CCXT_BINANCE'). None for all exchanges."
+            "'CCXT_BINANCE', 'ALPACA'). None for all exchanges."
         ),
     )
 

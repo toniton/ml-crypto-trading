@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import uuid
 from dataclasses import asdict, dataclass
@@ -9,6 +10,8 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, List, Optional
+
+from api.interfaces.candle import Candle
 
 
 @dataclass(frozen=True)
@@ -183,3 +186,35 @@ class DatasetService:
             json.dump(metadata.to_dict(), f, indent=2)
 
         return metadata
+
+    def save_candles_as_csv(
+            self,
+            filename: str,
+            candles: List[Candle],
+            exchange: Optional[str] = None,
+    ) -> DatasetMetadata:
+        """Persist OHLCV Candle records as a validated, SHA-256-indexed CSV dataset."""
+        if not candles:
+            raise DatasetValidationError("No candles provided to save as dataset.")
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["timestamp", "open", "high", "low", "close", "volume"])
+        for candle in candles:
+            ts_iso = datetime.fromtimestamp(
+                float(candle.start_time), tz=timezone.utc
+            ).isoformat()
+            writer.writerow(
+                [
+                    ts_iso,
+                    str(candle.open),
+                    str(candle.high),
+                    str(candle.low),
+                    str(candle.close),
+                    str(candle.volume),
+                ]
+            )
+        return self.validate_and_save_csv(
+            filename=filename,
+            content=buffer.getvalue().encode("utf-8"),
+            exchange=exchange,
+        )

@@ -5,6 +5,7 @@ from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict, YamlConfigSettingsSource
 
 from src.configuration.helpers.yaml_config_settings_source import CustomYamlConfigSettingsSource
+from src.configuration.providers.alpaca_config import AlpacaConfig
 from src.configuration.providers.cryptodotcom_config import CryptoDotComConfig
 from src.configuration.providers.revolutx_config import RevolutXConfig
 
@@ -17,6 +18,7 @@ class ExchangesConfig(BaseSettings):
         rest_endpoint="https://revx.revolut.com/api",
         websocket_endpoint="wss://revx.revolut.com/api/ws/1.0",
     )
+    alpaca: AlpacaConfig = AlpacaConfig()
 
     _yaml_file: Optional[str | tuple[str, str]] = "src/configuration/exchanges.yaml"
     model_config = SettingsConfigDict(

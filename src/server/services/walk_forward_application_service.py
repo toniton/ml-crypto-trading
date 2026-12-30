@@ -9,6 +9,7 @@ from api.interfaces.asset import Asset
 from api.interfaces.walk_forward import WalkForwardRunSpec
 from src.configuration.trading_config import TradingConfig
 from src.core.interfaces.database_manager import DatabaseManager
+from src.core.interfaces.exchange_credential_provider import ExchangeCredentialProvider
 from src.database.repositories.providers.postgres_walk_forward_repository import (
     PostgresWalkForwardRepository,
 )
@@ -33,6 +34,7 @@ class WalkForwardApplicationService(ApplicationLoggingMixin):
             lease_duration_seconds: int = 60,
             abandoned_timeout_seconds: int = 120,
             worker_id: Optional[str] = None,
+            credential_manager: Optional[ExchangeCredentialProvider] = None,
     ) -> None:
         self._db_manager = db_manager
         self._vcs_service = vcs_service
@@ -41,6 +43,7 @@ class WalkForwardApplicationService(ApplicationLoggingMixin):
         self._resolver = SimulationDataSourceResolver(
             market_data_store=self._market_data_store,
             dataset_service=self._dataset_service,
+            credential_manager=credential_manager,
         )
         self._max_concurrent_runs = max(1, max_concurrent_runs)
         self._lease_duration_seconds = lease_duration_seconds
