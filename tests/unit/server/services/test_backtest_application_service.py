@@ -9,6 +9,8 @@ from api.interfaces.backtest_request import BacktestRequest
 from api.interfaces.backtest_run_spec import (
     BacktestConfigurationSourceType,
     BacktestConfigurationSpec,
+    BacktestDataSourceType as RunSpecDataSourceType,
+    BacktestMarketDataSpec,
     BacktestRunSpec,
 )
 from src.backtest.domain.session import BacktestSession
@@ -228,3 +230,24 @@ class TestBacktestApplicationServiceLoopIndependence:  # pylint: disable=attribu
         self.mock_vcs.checkout.assert_called_once_with("HEAD")
         mock_thread_cls.return_value.start.assert_called_once()
 
+    @patch.object(BacktestApplicationService, "_execute_run")
+    def test_start_backtest_run_sets_expected_exchange_from_asset(
+            self,
+            _mock_exec_run,
+    ) -> None:
+        self.mock_vcs.checkout.return_value = self._valid_config()
+        spec = BacktestRunSpec(
+            ticker_symbol="BTC_USD",
+            configuration=BacktestConfigurationSpec(
+                source_type=BacktestConfigurationSourceType.VCS,
+                vcs_commit_hash="commit_hash_123",
+            ),
+            data_source=BacktestMarketDataSpec(
+                source_type=RunSpecDataSourceType.ALPACA,
+                timeframe="HOUR1",
+            ),
+        )
+
+        session = self.service.start_backtest_run(spec)
+
+        assert session.request.expected_exchange == "CRYPTO_DOT_COM"

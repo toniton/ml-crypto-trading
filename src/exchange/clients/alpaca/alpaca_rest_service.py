@@ -181,6 +181,42 @@ class AlpacaRestService(ExchangeRestService, ApplicationLoggingMixin):
                     return "crypto" if asset_class == "crypto" else "us_equity"
         return "crypto" if AlpacaSymbol.is_crypto_symbol(ticker_symbol) else "us_equity"
 
+    def discover_asset_class(
+            self, ticker_symbol: str
+    ) -> Literal["us_equity", "crypto"]:
+        """Discover asset class via cached or live /v2/assets lookup before routing."""
+        canonical = AlpacaSymbol.to_canonical_symbol(ticker_symbol)
+        heuristic: Literal["us_equity", "crypto"] = (
+            "crypto" if AlpacaSymbol.is_crypto_symbol(ticker_symbol) else "us_equity"
+        )
+        payload: Optional[dict[str, Any]] = None
+        cache_hit = False
+        with self._lock:
+            cached = self._asset_cache.get(canonical)
+            if (
+                    cached is not None
+                    and (time.monotonic() - cached[0]) < self.METADATA_CACHE_TTL_SEC
+            ):
+                payload = cached[1]
+                cache_hit = True
+
+        if not cache_hit and self.has_private_credentials():
+            try:
+                payload = self._fetch_asset_metadata(ticker_symbol, heuristic)
+            except (ExchangeRequestError, RuntimeError, OSError) as exc:
+                self.app_logger.warning(
+                    "Asset class discovery failed for %s on %s; falling back to %s: %s",
+                    ticker_symbol,
+                    self._provider,
+                    heuristic,
+                    exc,
+                )
+
+        if isinstance(payload, dict):
+            asset_class = str(payload.get("class") or "us_equity").lower()
+            return "crypto" if asset_class == "crypto" else "us_equity"
+        return heuristic
+
     def execute(self, builder: AlpacaRestBuilder) -> R:
         endpoint = builder.get_endpoint()
         if not endpoint or not isinstance(endpoint, AlpacaEndpoint):
@@ -207,9 +243,9 @@ class AlpacaRestService(ExchangeRestService, ApplicationLoggingMixin):
                 "market_data",
                 "candles",
                 "create_order",
-                "instrument_metadata",
+                "get_open_orders",
         ):
-            asset_class = self.resolve_asset_class(ticker_symbol)
+            asset_class = self.discover_asset_class(ticker_symbol)
             builder.rewrite_for_asset_class(ticker_symbol, asset_class)
             endpoint = builder.get_endpoint()
             assert endpoint is not None
@@ -274,7 +310,7 @@ class AlpacaRestService(ExchangeRestService, ApplicationLoggingMixin):
         with self._lock:
             extra = dict(self._extra_config)
         is_crypto = bool(
-            ticker_symbol and self.resolve_asset_class(ticker_symbol) == "crypto"
+            ticker_symbol and self.discover_asset_class(ticker_symbol) == "crypto"
         )
         default_maker = (
             AlpacaBaseMapper.DEFAULT_CRYPTO_MAKER_FEE_PCT

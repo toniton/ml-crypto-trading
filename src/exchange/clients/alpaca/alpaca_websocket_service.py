@@ -38,6 +38,7 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
     DEFAULT_DATA_WS: ClassVar[str] = "wss://stream.data.alpaca.markets"
     WS_PING_INTERVAL_SEC: ClassVar[float] = 20.0
     WS_PING_TIMEOUT_SEC: ClassVar[float] = 20.0
+    WS_AUTH_TIMEOUT_SEC: ClassVar[float] = 15.0
     WS_MAX_BACKOFF_SEC: ClassVar[float] = 60.0
 
     POLL_INTERVAL_TICKER: ClassVar[float] = 2.0
@@ -272,6 +273,103 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
                 matches.append(str(raw_symbol))
         return matches
 
+    async def _ensure_symbol_classes_discovered(self) -> None:
+        with self._ws_lock:
+            subs = list(self._subscriptions.values())
+        symbols: list[str] = []
+        for sub in subs:
+            if not self._is_data_ws_subscription(sub.payload):
+                continue
+            raw_symbol = sub.payload.get("symbol")
+            if raw_symbol and str(raw_symbol) not in symbols:
+                symbols.append(str(raw_symbol))
+        for symbol in symbols:
+            await asyncio.to_thread(self._rest_service.discover_asset_class, symbol)
+
+    @staticmethod
+    def _is_data_ws_subscription(payload: dict[str, Any]) -> bool:
+        sub_type = payload.get("type")
+        if sub_type == "ticker":
+            return True
+        return sub_type == "candles" and payload.get("timeframe") == Timeframe.MIN1.value
+
+    async def _authenticate_trading_socket(
+            self, websocket: Any, api_key: str, secret_key: str
+    ) -> None:
+        await websocket.send(
+            json.dumps(
+                {
+                    "action": "auth",
+                    "key": api_key,
+                    "secret": secret_key,
+                }
+            )
+        )
+        while self._is_running:
+            raw_message = await asyncio.wait_for(
+                websocket.recv(), timeout=self.WS_AUTH_TIMEOUT_SEC
+            )
+            frame = self._decode_json_frame(raw_message)
+            if (
+                    isinstance(frame, dict)
+                    and frame.get("stream") == "authorization"
+                    and isinstance(frame.get("data"), dict)
+            ):
+                status = str(frame["data"].get("status") or "")
+                authorized = status.lower() == "authorized"
+                self._notify_auth_result(
+                    authenticated=authorized,
+                    code=0 if authorized else 401,
+                    message=status,
+                )
+                if authorized:
+                    return
+                raise RuntimeError(
+                    f"Alpaca trading WS authorization failed: "
+                    f"{status or 'unauthorized'}"
+                )
+            self._handle_trading_frame(raw_message)
+        raise RuntimeError("Alpaca trading WS stopped before authorization completed")
+
+    async def _authenticate_data_socket(
+            self, websocket: Any, api_key: str, secret_key: str
+    ) -> None:
+        await websocket.send(
+            json.dumps(
+                {
+                    "action": "auth",
+                    "key": api_key,
+                    "secret": secret_key,
+                }
+            )
+        )
+        while self._is_running:
+            raw_message = await asyncio.wait_for(
+                websocket.recv(), timeout=self.WS_AUTH_TIMEOUT_SEC
+            )
+            payload = self._decode_json_frame(raw_message)
+            items = payload if isinstance(payload, list) else [payload]
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                msg_type = item.get("T")
+                if msg_type == "success":
+                    if str(item.get("msg") or "").lower() == "authenticated":
+                        return
+                    continue
+                if msg_type == "error":
+                    err_code = str(item.get("code") or "auth_error")
+                    self.app_logger.warning(
+                        "Alpaca data WS auth error [%s]: %s",
+                        err_code,
+                        item.get("msg"),
+                    )
+                    self._notify_error("data_ws", err_code)
+                    raise RuntimeError(
+                        f"Alpaca data WS auth error: {item.get('msg')}"
+                    )
+        raise RuntimeError("Alpaca data WS stopped before authentication completed")
+
     async def _run_trading_ws_loop(self) -> None:
         attempt = 0
         was_disconnected = False
@@ -294,6 +392,9 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
                         ping_interval=self.WS_PING_INTERVAL_SEC,
                         ping_timeout=self.WS_PING_TIMEOUT_SEC,
                 ) as websocket:
+                    await self._authenticate_trading_socket(
+                        websocket, api_key, secret_key
+                    )
                     attempt = 0
                     with self._ws_lock:
                         self._active_sockets["trading"] = websocket
@@ -301,15 +402,6 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
                     if was_disconnected:
                         self._notify_reconnect()
                     was_disconnected = False
-                    await websocket.send(
-                        json.dumps(
-                            {
-                                "action": "auth",
-                                "key": api_key,
-                                "secret": secret_key,
-                            }
-                        )
-                    )
                     await websocket.send(
                         json.dumps(
                             {
@@ -337,6 +429,7 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
         attempt = 0
         was_disconnected = False
         while self._is_running:
+            await self._ensure_symbol_classes_discovered()
             symbols = self._collect_symbols_for_stream(stream_name)
             if not symbols:
                 await asyncio.sleep(1.0)
@@ -354,6 +447,9 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
                         ping_interval=self.WS_PING_INTERVAL_SEC,
                         ping_timeout=self.WS_PING_TIMEOUT_SEC,
                 ) as websocket:
+                    await self._authenticate_data_socket(
+                        websocket, api_key, secret_key
+                    )
                     attempt = 0
                     with self._ws_lock:
                         self._active_sockets[stream_name] = websocket
@@ -361,15 +457,6 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
                     if was_disconnected:
                         self._notify_reconnect()
                     was_disconnected = False
-                    await websocket.send(
-                        json.dumps(
-                            {
-                                "action": "auth",
-                                "key": api_key,
-                                "secret": secret_key,
-                            }
-                        )
-                    )
                     await websocket.send(
                         json.dumps(
                             {
@@ -677,7 +764,7 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
             self._tasks[sub_id] = asyncio.run_coroutine_threadsafe(
                 self._poll_subscription(sub_data), self._loop
             )
-        if sub_data.payload.get("type") in ("ticker", "candles"):
+        if self._is_data_ws_subscription(sub_data.payload):
             self._trigger_data_resubscribe(sub_data.payload.get("symbol"))
 
     def _trigger_data_resubscribe(self, raw_symbol: Optional[str]) -> None:
@@ -699,6 +786,40 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
                 self._send_ws_frame(active_ws, frame), self._loop
             )
 
+    def _trigger_data_unsubscribe(self, raw_symbol: Optional[str]) -> None:
+        if not raw_symbol or not self._loop or not self._loop.is_running():
+            return
+        asset_class = self._rest_service.resolve_asset_class(str(raw_symbol))
+        stream_name = "crypto" if asset_class == "crypto" else "stock"
+        api_sym = AlpacaSymbol.to_api_symbol(str(raw_symbol), asset_class)
+        if api_sym in self._collect_symbols_for_stream(stream_name):
+            return
+        with self._ws_lock:
+            active_ws = self._active_sockets.get(stream_name)
+            loop = self._loop
+        if active_ws is not None and loop is not None and loop.is_running():
+            frame = {
+                "action": "unsubscribe",
+                "trades": [api_sym],
+                "quotes": [api_sym],
+                "bars": [api_sym],
+            }
+            asyncio.run_coroutine_threadsafe(
+                self._send_ws_frame(active_ws, frame), loop
+            )
+
+    def _trigger_trading_unsubscribe(self) -> None:
+        if self._has_order_subscriptions():
+            return
+        with self._ws_lock:
+            active_ws = self._active_sockets.get("trading")
+            loop = self._loop
+        if active_ws is not None and loop is not None and loop.is_running():
+            frame = {"action": "listen", "data": {"streams": []}}
+            asyncio.run_coroutine_threadsafe(
+                self._send_ws_frame(active_ws, frame), loop
+            )
+
     async def _send_ws_frame(self, websocket: Any, frame: dict[str, Any]) -> None:
         try:
             await websocket.send(json.dumps(frame))
@@ -718,6 +839,10 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
             else:
                 task.cancel()
         if removed is not None:
+            if self._is_data_ws_subscription(removed.payload):
+                self._trigger_data_unsubscribe(removed.payload.get("symbol"))
+            elif removed.payload.get("type") == "orders":
+                self._trigger_trading_unsubscribe()
             self.app_logger.info(
                 "Unsubscribed from %s for %s on %s",
                 sub_data.payload.get("type"),

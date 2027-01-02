@@ -224,6 +224,18 @@ class AlpacaRestBuilder(ExchangeRestBuilder[T, R]):
                 api_scope="trading",
                 asset_class=asset_class,
             )
+        elif self._endpoint.local_op == "get_open_orders":
+            api_symbol = AlpacaSymbol.to_api_symbol(ticker_symbol, asset_class)
+            self._params["symbols"] = api_symbol
+            self._endpoint = AlpacaEndpoint(
+                path="/v2/orders",
+                private=True,
+                mapper=self._mapper,
+                http_method="GET",
+                local_op="get_open_orders",
+                api_scope="trading",
+                asset_class=asset_class,
+            )
         elif self._endpoint.local_op == "instrument_metadata":
             self.instrument_metadata(ticker_symbol, asset_class=asset_class)
 

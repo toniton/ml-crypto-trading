@@ -16,6 +16,7 @@ from src.backtest.data.alpaca_backtest_data_source import AlpacaBacktestDataSour
 from src.backtest.data.backtest_data_source_resolver import BacktestDataSourceResolver
 from src.recorder.market_data_store import MarketDataStore
 from src.server.services.dataset_service import DatasetService
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityError
 
 
 class TestAlpacaBacktestDataSource:
@@ -102,3 +103,57 @@ class TestAlpacaBacktestDataSource:
             assert meta.row_count == 1
             assert meta.exchange == "ALPACA"
             assert svc.get_dataset_csv_path(meta.id) is not None
+
+    def test_rejects_mismatched_expected_or_requested_venue_before_rest_call(
+            self,
+    ) -> None:
+        rest_service = MagicMock()
+        source = AlpacaBacktestDataSource(rest_service)
+
+        mismatch_expected = BacktestRequest(
+            ticker_symbol="AAPL_USD",
+            expected_exchange="CRYPTO_DOT_COM",
+            data_source=BacktestDataSourceRequest(
+                source_type=BacktestDataSourceType.ALPACA,
+                timeframe=Timeframe.HOUR1,
+            ),
+        )
+        with pytest.raises(DatasetIntegrityError, match="Cross-venue"):
+            source.load(mismatch_expected)
+        rest_service.execute.assert_not_called()
+
+        mismatch_requested = BacktestRequest(
+            ticker_symbol="AAPL_USD",
+            data_source=BacktestDataSourceRequest(
+                source_type=BacktestDataSourceType.ALPACA,
+                exchange="CCXT_BINANCE",
+                timeframe=Timeframe.HOUR1,
+            ),
+        )
+        with pytest.raises(DatasetIntegrityError, match="Cross-venue"):
+            source.load(mismatch_requested)
+        rest_service.execute.assert_not_called()
+
+    def test_accepts_matching_alpaca_expected_exchange(self) -> None:
+        rest_service = MagicMock()
+        rest_service.execute.return_value = [
+            Candle(
+                open=Decimal("100"),
+                high=Decimal("102"),
+                low=Decimal("99"),
+                close=Decimal("101"),
+                start_time=1700000000.0,
+                volume=Decimal("5"),
+            )
+        ]
+        source = AlpacaBacktestDataSource(rest_service)
+        request = BacktestRequest(
+            ticker_symbol="AAPL_USD",
+            expected_exchange="ALPACA",
+            data_source=BacktestDataSourceRequest(
+                source_type=BacktestDataSourceType.ALPACA,
+                timeframe=Timeframe.HOUR1,
+            ),
+        )
+        dataset = source.load(request)
+        assert dataset.exchange == "ALPACA"

@@ -183,10 +183,18 @@ class TestAlpacaRestService(unittest.TestCase):
             credential_manager=self.cred_manager,
         )
 
+    def _seed_asset_class(self, ticker_symbol: str, asset_class: str) -> None:
+        canonical = AlpacaSymbol.to_canonical_symbol(ticker_symbol)
+        self.service._asset_cache[canonical] = (
+            time.monotonic(),
+            {"symbol": canonical, "class": asset_class, "status": "active"},
+        )
+
     @patch("src.exchange.clients.alpaca.alpaca_rest_service.RequestHelper.execute_request")
     def test_market_data_routes_to_data_host_with_feed_and_auth_headers(
             self, mock_exec: MagicMock
     ) -> None:
+        self._seed_asset_class("SPY_USD", "us_equity")
         mock_exec.return_value = {
             "latestTrade": {"p": 500.25, "t": "2026-01-15T15:30:00Z"},
             "dailyBar": {"h": 505.0, "l": 495.0, "v": 1000},
@@ -203,6 +211,7 @@ class TestAlpacaRestService(unittest.TestCase):
 
     @patch("src.exchange.clients.alpaca.alpaca_rest_service.RequestHelper.execute_request")
     def test_candles_paginates_with_next_page_token(self, mock_exec: MagicMock) -> None:
+        self._seed_asset_class("AAPL_USD", "us_equity")
         mock_exec.side_effect = [
             {
                 "bars": [
@@ -260,6 +269,8 @@ class TestAlpacaRestService(unittest.TestCase):
     def test_order_rules_fractional_day_crypto_gtc_and_cancel_lookup(
             self, mock_exec: MagicMock
     ) -> None:
+        self._seed_asset_class("AAPL_USD", "us_equity")
+        self._seed_asset_class("BTC_USD", "crypto")
         mock_exec.return_value = {"id": "venue-frac", "client_order_id": "client-frac"}
         self.service.execute(
             self.service.builder().create_order(
@@ -358,6 +369,61 @@ class TestAlpacaRestService(unittest.TestCase):
         assert eq_endpoint is not None
         assert eq_endpoint.path == "/v2/stocks/BTC/bars"
         assert equity_builder.get_params()["_ticker_symbol"] == "BTC_USD"
+
+    @patch("src.exchange.clients.alpaca.alpaca_rest_service.RequestHelper.execute_request")
+    def test_discovers_unlisted_crypto_pair_before_routing(
+            self, mock_exec: MagicMock
+    ) -> None:
+        mock_exec.side_effect = [
+            ExchangeRequestError("not found", http_status=404),
+            {"symbol": "BONK/USD", "class": "crypto", "status": "active"},
+            {
+                "snapshots": {
+                    "BONK/USD": {
+                        "latestTrade": {"p": 0.000025, "t": "2026-01-15T15:30:00Z"},
+                    }
+                }
+            },
+            {"bars": []},
+            {"id": "venue-bonk", "client_order_id": "client-bonk"},
+            [],
+        ]
+
+        md = self.service.execute(self.service.builder().market_data("BONK_USD"))
+        assert md is not None
+        assert md.close_price == Decimal("0.000025")
+        assert mock_exec.call_args_list[0][0][0].full_url.endswith("/v2/assets/BONK")
+        assert mock_exec.call_args_list[1][0][0].full_url.endswith(
+            "/v2/assets/BONK%2FUSD"
+        )
+        assert "/v1beta3/crypto/us/snapshots" in mock_exec.call_args_list[2][0][0].full_url
+
+        self.service.execute(
+            self.service.builder().candles("BONK_USD", Timeframe.HOUR1, limit=5)
+        )
+        assert "/v1beta3/crypto/us/bars" in mock_exec.call_args_list[3][0][0].full_url
+
+        self.service.execute(
+            self.service.builder().create_order(
+                uuid="client-bonk",
+                ticker_symbol="BONK_USD",
+                quantity="1000",
+                price=Decimal("0.00002"),
+                trade_action=TradeAction.BUY,
+                metadata={"time_in_force": "day"},
+            )
+        )
+        order_body = json.loads(mock_exec.call_args_list[4][0][0].data.decode("utf-8"))
+        assert order_body["symbol"] == "BONK/USD"
+        assert order_body["time_in_force"] == "gtc"
+
+        self.service.execute(self.service.builder().get_open_orders("BONK_USD"))
+        assert "symbols=BONK%2FUSD" in mock_exec.call_args_list[5][0][0].full_url
+
+        fees = self.service.execute(self.service.builder().instrument_fees("BONK_USD"))
+        assert fees.maker_fee_pct == Decimal("0.15")
+        assert fees.taker_fee_pct == Decimal("0.25")
+        assert mock_exec.call_count == 6
 
 
 class TestAlpacaWebSocketService(unittest.IsolatedAsyncioTestCase):
@@ -511,3 +577,117 @@ class TestAlpacaWebSocketService(unittest.IsolatedAsyncioTestCase):
             assert not thread_errors
         finally:
             threading.excepthook = original_excepthook
+
+    async def test_trading_ws_waits_for_authorization_before_listen(self) -> None:
+        service = self._build_service()
+        service.subscribe(service.builder().order_update("AAPL_USD"))
+        service._is_running = True
+        auth_cb = MagicMock()
+        service.set_auth_result_callback(auth_cb)
+
+        sent_frames: list[dict[str, object]] = []
+        ws_ok = MagicMock()
+
+        async def ok_send(raw: str) -> None:
+            sent_frames.append(json.loads(raw))
+
+        ws_ok.send = AsyncMock(side_effect=ok_send)
+        ws_ok.recv = AsyncMock(
+            return_value=json.dumps(
+                {"stream": "authorization", "data": {"status": "authorized"}}
+            )
+        )
+        await service._authenticate_trading_socket(ws_ok, "k", "s")
+        assert sent_frames == [{"action": "auth", "key": "k", "secret": "s"}]
+        auth_cb.assert_called_once_with("ALPACA", True, 0, "authorized")
+
+        ws_fail = MagicMock()
+        ws_fail.send = AsyncMock()
+        ws_fail.recv = AsyncMock(
+            return_value=json.dumps(
+                {"stream": "authorization", "data": {"status": "unauthorized"}}
+            )
+        )
+        with self.assertRaises(RuntimeError):
+            await service._authenticate_trading_socket(ws_fail, "k", "bad")
+
+    async def test_data_ws_waits_for_authenticated_before_subscribe(self) -> None:
+        service = self._build_service()
+        service._is_running = True
+
+        sent_frames: list[dict[str, object]] = []
+        ws_ok = MagicMock()
+
+        async def ok_send(raw: str) -> None:
+            sent_frames.append(json.loads(raw))
+
+        ws_ok.send = AsyncMock(side_effect=ok_send)
+        ws_ok.recv = AsyncMock(
+            side_effect=[
+                json.dumps([{"T": "success", "msg": "connected"}]),
+                json.dumps([{"T": "success", "msg": "authenticated"}]),
+            ]
+        )
+        await service._authenticate_data_socket(ws_ok, "k", "s")
+        assert sent_frames == [{"action": "auth", "key": "k", "secret": "s"}]
+
+        ws_fail = MagicMock()
+        ws_fail.send = AsyncMock()
+        ws_fail.recv = AsyncMock(
+            return_value=json.dumps(
+                [{"T": "error", "code": 402, "msg": "auth failed"}]
+            )
+        )
+        with self.assertRaises(RuntimeError):
+            await service._authenticate_data_socket(ws_fail, "k", "bad")
+
+    async def test_unsubscribe_sends_frame_only_when_last_symbol_sub_removed(
+            self,
+    ) -> None:
+        service = self._build_service()
+        stock_ws = MagicMock()
+        trading_ws = MagicMock()
+
+        ticker_builder = service.builder().market_data("AAPL_USD")
+        candle_builder = service.builder().candles("AAPL_USD", Timeframe.MIN1)
+        order_builder = service.builder().order_update("AAPL_USD")
+        service.subscribe(ticker_builder)
+        service.subscribe(candle_builder)
+        service.subscribe(order_builder)
+
+        service._loop = MagicMock(is_running=MagicMock(return_value=True))
+        service._active_sockets["stock"] = stock_ws
+        service._active_sockets["trading"] = trading_ws
+
+        def fake_schedule(coro: object, _target_loop: object) -> MagicMock:
+            coro.close()  # type: ignore[union-attr]
+            return MagicMock()
+
+        async def record_send(_ws: object, _frame: dict[str, object]) -> None:
+            return None
+
+        with patch.object(service, "_send_ws_frame", side_effect=record_send) as mock_send:
+            with patch(
+                "src.exchange.clients.alpaca.alpaca_websocket_service.asyncio.run_coroutine_threadsafe",
+                side_effect=fake_schedule,
+            ):
+                service.unsubscribe(ticker_builder)
+                mock_send.assert_not_called()
+
+                service.unsubscribe(candle_builder)
+                mock_send.assert_called_once_with(
+                    stock_ws,
+                    {
+                        "action": "unsubscribe",
+                        "trades": ["AAPL"],
+                        "quotes": ["AAPL"],
+                        "bars": ["AAPL"],
+                    },
+                )
+
+                mock_send.reset_mock()
+                service.unsubscribe(order_builder)
+                mock_send.assert_called_once_with(
+                    trading_ws,
+                    {"action": "listen", "data": {"streams": []}},
+                )

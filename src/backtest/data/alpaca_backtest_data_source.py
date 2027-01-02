@@ -10,6 +10,7 @@ from src.backtest.data.backtest_data_set import BacktestDataSet
 from src.core.interfaces.data_source import DataSource
 from src.exchange.clients.alpaca.alpaca_rest_service import AlpacaRestService
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityGuard
 
 
 class AlpacaBacktestDataSource(DataSource[BacktestRequest, BacktestDataSet]):
@@ -27,6 +28,20 @@ class AlpacaBacktestDataSource(DataSource[BacktestRequest, BacktestDataSet]):
 
     def load(self, request: BacktestRequest) -> BacktestDataSet:
         """Fetch paginated Alpaca historical bars and return a BacktestDataSet."""
+        dataset_exchange = ExchangeProvidersEnum.ALPACA.value
+        requested_exchange = (
+            request.data_source.exchange.strip().upper()
+            if request.data_source.exchange and request.data_source.exchange.strip()
+            else None
+        )
+        if requested_exchange is not None:
+            DatasetIntegrityGuard.validate_same_venue(
+                dataset_exchange, requested_exchange
+            )
+        DatasetIntegrityGuard.validate_same_venue(
+            dataset_exchange, request.expected_exchange
+        )
+
         end_dt = request.end_time or datetime.now(timezone.utc)
         if end_dt.tzinfo is None:
             end_dt = end_dt.replace(tzinfo=timezone.utc)

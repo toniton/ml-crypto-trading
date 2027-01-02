@@ -95,6 +95,7 @@ class BacktestApplicationService(ApplicationLoggingMixin):
             if repo.is_session_active(session_id) is True:
                 raise ValueError(f"Backtest session '{session_id}' is already active.")
 
+        target_asset = asset_map[spec.ticker_symbol]
         source_type_val = spec.data_source.source_type.value
         selected_timeframe: Optional[Timeframe] = None
         if source_type_val in ("recorded_market_data", "market_data"):
@@ -104,7 +105,7 @@ class BacktestApplicationService(ApplicationLoggingMixin):
             selected_timeframe = (
                 Timeframe(spec.data_source.timeframe.strip().upper())
                 if spec.data_source.timeframe
-                else asset_map[spec.ticker_symbol].candles_timeframe
+                else target_asset.candles_timeframe
             )
         else:
             ds_type = BacktestDataSourceType.CSV
@@ -129,6 +130,7 @@ class BacktestApplicationService(ApplicationLoggingMixin):
             data_source=ds_req,
             initial_balance=spec.initial_balance,
             execution=exec_cfg,
+            expected_exchange=target_asset.exchange.value,
         )
 
         session = BacktestSession(
