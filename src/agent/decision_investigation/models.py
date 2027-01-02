@@ -16,6 +16,20 @@ class DecisionEvidence(BaseModel):
     proposed_commit: Optional[str] = Field(default=None, description="Target or proposed commit hash")
     approval_id: Optional[str] = Field(default=None, description="Identifier of the approval request")
     proposal_id: Optional[str] = Field(default=None, description="Identifier of the proposal")
+    order_id: Optional[str] = Field(default=None, description="Resolved order UUID or ID")
+    decision_id: Optional[str] = Field(default=None, description="Resolved trading decision ID")
+    order_summary: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Persisted order snapshot including status, price, quantity, and notional",
+    )
+    decision_summary: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Persisted trading decision snapshot",
+    )
+    runtime_errors: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Recorded exchange/runtime errors linked to this order",
+    )
     configuration_changes: list[ConfigChange] = Field(default_factory=list, description="Configuration changes from proposal")
     triggering_events: list[dict[str, Any]] = Field(default_factory=list, description="Relevant timeline/anomaly events")
     proposal_rationale: Optional[str] = Field(default=None, description="Overall proposal rationale")

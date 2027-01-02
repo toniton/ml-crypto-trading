@@ -278,6 +278,7 @@ class AgentGateway:
                     approval_service=approval_service,
                     vcs=vcs,
                     timeline_projector=timeline_projector,
+                    db_manager=vcs.db_manager,
                 ).build(),
                 presentation_node="present_explanation",
                 capabilities=frozenset({

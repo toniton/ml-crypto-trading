@@ -95,6 +95,8 @@ class UnderstandGoalNode:
             timeline_event_id=current_refs.timeline_event_id or extracted_refs.timeline_event_id,
             experiment_id=current_refs.experiment_id or extracted_refs.experiment_id,
             candidate_id=current_refs.candidate_id or extracted_refs.candidate_id,
+            order_id=current_refs.order_id or extracted_refs.order_id,
+            decision_id=current_refs.decision_id or extracted_refs.decision_id,
         )
 
         intent = route.intent
@@ -264,6 +266,10 @@ class UnderstandGoalNode:
             ref_lines.append(f"proposal_id = {references.proposal_id}")
         if references.approval_id:
             ref_lines.append(f"approval_id = {references.approval_id}")
+        if references.order_id:
+            ref_lines.append(f"order_id = {references.order_id}")
+        if references.decision_id:
+            ref_lines.append(f"decision_id = {references.decision_id}")
 
         if ref_lines:
             lines.append("DETECTED REFERENCES")

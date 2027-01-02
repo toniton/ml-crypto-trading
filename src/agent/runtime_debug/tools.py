@@ -85,6 +85,17 @@ class RuntimeDebugToolbox(ApplicationLoggingMixin):
             repo = uow.get_repository(PostgresRuntimeIncidentRepository)
             return repo.get_recent_error_events(asset=asset, exchange=exchange, limit=limit)
 
+    def get_error_events_by_order_id(
+            self,
+            order_id: str,
+            limit: int = 20,
+    ) -> list[RuntimeErrorEvent]:
+        if not self._database_manager:
+            return []
+        with self._database_manager.get_unit_of_work() as uow:
+            repo = uow.get_repository(PostgresRuntimeIncidentRepository)
+            return repo.get_error_events_by_order_id(order_id=order_id, limit=limit)
+
     def get_order(self, order_id: str) -> Optional[Order]:
         if not self._database_manager:
             return None

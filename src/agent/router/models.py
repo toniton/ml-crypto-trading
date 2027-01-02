@@ -57,6 +57,14 @@ class AgentReferences(BaseModel):
         default=None,
         description="Experiment candidate identifier (e.g. cand_...) referenced in the request.",
     )
+    order_id: Optional[str] = Field(
+        default=None,
+        description="Order UUID or ID (e.g. c952daf7-... or ord-501) referenced in the request.",
+    )
+    decision_id: Optional[str] = Field(
+        default=None,
+        description="Trading decision identifier (e.g. dec_... or dec-501) referenced in the request.",
+    )
 
     @field_validator(
         "asset",
@@ -66,6 +74,8 @@ class AgentReferences(BaseModel):
         "timeline_event_id",
         "experiment_id",
         "candidate_id",
+        "order_id",
+        "decision_id",
         mode="before",
     )
     @classmethod
@@ -76,7 +86,14 @@ class AgentReferences(BaseModel):
 
     @property
     def has_decision_reference(self) -> bool:
-        return bool(self.commit_hash or self.proposal_id or self.approval_id or self.timeline_event_id)
+        return bool(
+            self.commit_hash
+            or self.proposal_id
+            or self.approval_id
+            or self.timeline_event_id
+            or self.order_id
+            or self.decision_id
+        )
 
 
 class AgentGoal(BaseModel):

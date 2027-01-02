@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -184,3 +184,114 @@ def test_list_active_incidents_paginated_and_excludes_error_events():
     detail = repo.get(str(page[0].id))
     assert detail is not None
     assert len(detail.error_events) == 1
+
+
+def test_get_error_events_by_order_id_filters_and_orders_desc():
+    session = setup_in_memory_db()
+    repo = PostgresRuntimeIncidentRepository(database_session=session)
+    base_ts = datetime(2027, 1, 1, 4, 31, 21, tzinfo=timezone.utc)
+    target_order_id = "c952daf7-67f0-4b35-8327-beb8c2924a19"
+
+    older = RuntimeErrorEvent(
+        id=uuid4(),
+        timestamp=base_ts,
+        severity=Severity.CRITICAL,
+        component="trading.orders.order_manager",
+        error_type="RuntimeError",
+        message="FIRST_ERROR",
+        order_id=target_order_id,
+        asset="CRO_USD",
+        exchange="CRYPTO_DOT_COM",
+        exchange_code=415,
+        fingerprint="fp-order-1",
+    )
+    newer = RuntimeErrorEvent(
+        id=uuid4(),
+        timestamp=base_ts + timedelta(seconds=10),
+        severity=Severity.CRITICAL,
+        component="trading.orders.order_manager",
+        error_type="RuntimeError",
+        message="BELOW_MIN_ORDER_SIZE",
+        order_id=target_order_id,
+        asset="CRO_USD",
+        exchange="CRYPTO_DOT_COM",
+        exchange_code=415,
+        fingerprint="fp-order-2",
+    )
+    other = RuntimeErrorEvent(
+        id=uuid4(),
+        timestamp=base_ts + timedelta(seconds=20),
+        severity=Severity.CRITICAL,
+        component="trading.orders.order_manager",
+        error_type="RuntimeError",
+        message="OTHER_ORDER_ERROR",
+        order_id="00000000-0000-0000-0000-000000000000",
+        asset="CRO_USD",
+        exchange="CRYPTO_DOT_COM",
+        fingerprint="fp-order-3",
+    )
+    repo.add_error_event(older)
+    repo.add_error_event(newer)
+    repo.add_error_event(other)
+
+    events = repo.get_error_events_by_order_id(target_order_id)
+    assert [e.message for e in events] == ["BELOW_MIN_ORDER_SIZE", "FIRST_ERROR"]
+
+
+def test_get_recent_error_events_filters_time_window_before_limit():
+    session = setup_in_memory_db()
+    repo = PostgresRuntimeIncidentRepository(database_session=session)
+    anchor_ts = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)
+
+    repo.add_error_event(
+        RuntimeErrorEvent(
+            id=uuid4(),
+            timestamp=anchor_ts - timedelta(minutes=10),
+            severity=Severity.ERROR,
+            component="trading.orders.order_manager",
+            error_type="RuntimeError",
+            message="TOO_OLD",
+            asset="CRO_USD",
+            exchange="CRYPTO_DOT_COM",
+            fingerprint="fp-old",
+        )
+    )
+    repo.add_error_event(
+        RuntimeErrorEvent(
+            id=uuid4(),
+            timestamp=anchor_ts + timedelta(seconds=2),
+            severity=Severity.CRITICAL,
+            component="trading.orders.order_manager",
+            error_type="RuntimeError",
+            message="IN_WINDOW_MATCH",
+            asset="CRO_USD",
+            exchange="CRYPTO_DOT_COM",
+            exchange_code=415,
+            fingerprint="fp-in-window",
+        )
+    )
+    for offset_minutes in range(30, 45):
+        repo.add_error_event(
+            RuntimeErrorEvent(
+                id=uuid4(),
+                timestamp=anchor_ts + timedelta(minutes=offset_minutes),
+                severity=Severity.ERROR,
+                component="trading.orders.order_manager",
+                error_type="RuntimeError",
+                message=f"NEWER_BURST_{offset_minutes}",
+                asset="CRO_USD",
+                exchange="CRYPTO_DOT_COM",
+                fingerprint=f"fp-burst-{offset_minutes}",
+            )
+        )
+
+    events = repo.get_recent_error_events(
+        asset="CRO_USD",
+        exchange="CRYPTO_DOT_COM",
+        limit=10,
+        since=anchor_ts - timedelta(minutes=5),
+        until=anchor_ts + timedelta(minutes=5),
+    )
+
+    assert [e.message for e in events] == ["IN_WINDOW_MATCH"]
+

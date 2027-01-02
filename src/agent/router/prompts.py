@@ -51,7 +51,7 @@ Routing Priority Rules:
      execution parameters (e.g. "fee rate: ...", "slippage: ..."), keep the "backtest" intent.
 4. Structured References:
    - Extract any referenced asset symbol (e.g. "CRO_USD", "BTC_USD", "ETH_USD"), commit hash (e.g. "235f666"),
-     proposal_id, approval_id, or timeline_event_id into references.
+     proposal_id, approval_id, order_id, decision_id, or timeline_event_id into references.
 5. Goal & Clarification:
    - goal: populate objective and target_asset whenever meaningful.
    - requires_clarification: set to true when the user's intent itself is too ambiguous to determine which agent
