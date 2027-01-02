@@ -53,6 +53,8 @@ from src.trading.managers.manager_container import ManagerContainer
 from src.trading.protection.portfolio_policy_resolver import PortfolioPolicyResolver
 from src.trading.regimes.market_regime import MarketRegime, RegimeMetrics
 from src.trading.regimes.market_regime_detector import MarketRegimeDetector
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
+from src.trading.scheduling.market_hours_service import MarketHoursService
 from src.trading.sizing.position_sizer import PositionSizer
 from src.trading.strategies.strategy_registry import StrategyRegistry
 from src.trading.strategies.strategy_resolver import StrategyResolver
@@ -314,6 +316,12 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
         for asset in assets:
             if not asset.enabled:
                 self.app_logger.debug("Skipping BUY for disabled asset %s", asset.ticker_symbol)
+                continue
+            if (
+                asset.exchange != ExchangeProvidersEnum.BACKTEST
+                and not MarketHoursService.is_market_open(asset)
+            ):
+                self.app_logger.debug("Skipping BUY for %s: market is closed", asset.ticker_symbol)
                 continue
             try:
                 self._process_buy_asset(asset)
@@ -656,6 +664,12 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
         for asset in assets:
             if not asset.enabled:
                 self.app_logger.debug("Skipping SELL for disabled asset %s", asset.ticker_symbol)
+                continue
+            if (
+                asset.exchange != ExchangeProvidersEnum.BACKTEST
+                and not MarketHoursService.is_market_open(asset)
+            ):
+                self.app_logger.debug("Skipping SELL for %s: market is closed", asset.ticker_symbol)
                 continue
             try:
                 self._process_sell_asset(asset)

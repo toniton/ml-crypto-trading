@@ -522,3 +522,56 @@ def test_trading_executor_populates_strategy_rejections_on_no_quorum():
         "Oversold Recovery Buy": "Condition failed: rsi < 30",
     }
 
+
+def test_trading_executor_skips_closed_tradfi_market_hours(monkeypatch):
+    from src.trading.scheduling.market_hours_service import MarketHoursService
+
+    monkeypatch.setattr(MarketHoursService, "is_market_open", classmethod(lambda cls, asset, now=None: False))
+    tradfi_asset = Asset(
+        base_ticker_symbol="AAPL",
+        quote_ticker_symbol="USD",
+        quote_decimals=2,
+        name="Apple Inc.",
+        exchange=ExchangeProvidersEnum.INTERACTIVE_BROKERS,
+        min_quantity=1,
+        quantity_decimals=0,
+        schedule=1,
+        candles_timeframe="MIN5",
+        enabled=True,
+        market_hours=MarketHoursService.default_us_equities_rth_schedule(),
+    )
+
+    market_mgr = MagicMock()
+    order_mgr = MagicMock()
+    container = ManagerContainer(
+        account_manager=MagicMock(),
+        fees_manager=MagicMock(),
+        order_manager=order_mgr,
+        market_data_manager=market_mgr,
+        consensus_manager=MagicMock(),
+        protection_manager=MagicMock(),
+        session_manager=MagicMock(),
+        websocket_manager=MagicMock(),
+        rest_manager=MagicMock(),
+        portfolio_risk_manager=None,
+        reconciliation_engine=MagicMock(),
+        health_monitor=None,
+        decision_manager=DecisionManager(repository=MagicMock()),
+    )
+
+    executor = TradingExecutor(
+        assets=[tradfi_asset],
+        manager_container=container,
+        activity_queue=Queue(),
+        position_sizer=PositionSizer(),
+        strategies_registry=StrategyRegistry(),
+        event_bus=MagicMock(spec=EventBus),
+    )
+
+    executor.create_buy_order([tradfi_asset])
+    executor.create_sell_order([tradfi_asset])
+
+    market_mgr.get_market_data.assert_not_called()
+    order_mgr.open_order.assert_not_called()
+
+

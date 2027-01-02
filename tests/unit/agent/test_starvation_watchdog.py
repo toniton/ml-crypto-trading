@@ -199,3 +199,47 @@ def test_start_stop_lifecycle():
     watchdog.stop()
     watchdog.start()
     watchdog.stop()
+
+
+def test_watchdog_skips_closed_market_hours_asset(monkeypatch):
+    from datetime import datetime, time as dt_time, timezone
+    from src.core.weekday import Weekday
+    from src.trading.strategies.models.strategy_schedule import (
+        StrategySchedule,
+        TradingWindow,
+    )
+
+    saturday_ts = datetime(2026, 5, 2, 12, 0, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(time, "time", lambda: saturday_ts)
+
+    bus = MessageEventBus()
+    captured, _sid = _capture(bus)
+    closed_schedule = StrategySchedule(
+        timezone="UTC",
+        windows=[
+            TradingWindow(
+                days=[Weekday.MONDAY],
+                start_time=dt_time(9, 0, 0),
+                end_time=dt_time(16, 0, 0),
+            )
+        ],
+    )
+    tradfi_asset = Asset(
+        base_ticker_symbol="AAPL",
+        quote_ticker_symbol="USD",
+        quote_decimals=2,
+        name="Apple",
+        exchange=ExchangeProvidersEnum.INTERACTIVE_BROKERS,
+        min_quantity=1,
+        quantity_decimals=0,
+        schedule=AssetSchedule.EVERY_MINUTE,
+        candles_timeframe=Timeframe.MIN5,
+        enabled=True,
+        market_hours=closed_schedule,
+    )
+    provider = FakeProvider(None, saturday_ts - 10000)
+    watchdog = StarvationWatchdog(
+        activity_provider=provider, assets=[tradfi_asset], event_bus=bus
+    )
+    assert watchdog.run_once() == []
+    assert captured == []

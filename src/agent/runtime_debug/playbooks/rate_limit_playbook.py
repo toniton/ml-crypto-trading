@@ -9,7 +9,13 @@ class RateLimitPlaybook:
 
     def matches(self, event: RuntimeErrorEvent) -> bool:
         msg = (event.message or "").lower()
-        return event.http_status == 429 or "rate limit" in msg or "too many requests" in msg
+        return (
+            event.http_status == 429
+            or event.exchange_code == 162
+            or "rate limit" in msg
+            or "too many requests" in msg
+            or "pacing violation" in msg
+        )
 
     def investigate(self, event: RuntimeErrorEvent, toolbox: RuntimeDebugToolbox) -> list[Evidence]:
         evidence_list: list[Evidence] = []

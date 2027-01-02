@@ -6,12 +6,14 @@ from pydantic import Field, computed_field, model_validator
 from pydantic.dataclasses import dataclass
 
 from api.interfaces.asset_schedule import AssetSchedule
+from api.interfaces.instrument_config import InstrumentConfig
 from api.interfaces.timeframe import Timeframe
 from src.configuration.guard_config import GuardConfig
 from src.configuration.portfolio_config import AssetPortfolioOverride
 from src.configuration.strategy_config import StrategyConfig
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.trading.consensus.consensus_factor import ConsensusFactor
+from src.trading.strategies.models.strategy_schedule import StrategySchedule
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,24 @@ class Asset:
     enabled: bool = Field(
         default=True,
         description="Whether this asset is active in live trading.",
+        json_schema_extra={"mutable": True},
+    )
+    instrument_config: Optional[InstrumentConfig] = Field(
+        default=None,
+        description="Optional TradFi contract and routing metadata (e.g. IBKR STK/CASH).",
+        json_schema_extra={"mutable": False},
+    )
+    market_hours: Optional[StrategySchedule] = Field(
+        default=None,
+        description=(
+            "Optional regular trading hours schedule for non-24/7 markets. "
+            "When None, the market is treated as continuously open (24/7)."
+        ),
+        json_schema_extra={"mutable": True},
+    )
+    market_holidays: Optional[list[str]] = Field(
+        default=None,
+        description="Optional ISO-8601 dates (YYYY-MM-DD) when the market is closed.",
         json_schema_extra={"mutable": True},
     )
 

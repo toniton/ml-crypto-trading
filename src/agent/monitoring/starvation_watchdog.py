@@ -11,6 +11,7 @@ from src.core.interfaces.event_bus import EventBus
 from src.events.agent_event_metadata import AgentEventMetadata
 from src.events.agent_events import TradingActivityAnomalyDetectedEvent
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
+from src.trading.scheduling.market_hours_service import MarketHoursService
 
 
 class StarvationWatchdog(ApplicationLoggingMixin):
@@ -42,6 +43,8 @@ class StarvationWatchdog(ApplicationLoggingMixin):
         self._poll_interval_seconds = poll_interval_seconds
         self._started_at = time.time()
         self._triggered: set[str] = set()
+        self._was_market_open: dict[str, bool] = {}
+        self._market_opened_at: dict[str, float] = {}
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -81,11 +84,25 @@ class StarvationWatchdog(ApplicationLoggingMixin):
 
     def _check_asset(self, asset: Asset) -> Optional[TradingActivityAnomalyDetectedEvent]:
         ticker = asset.ticker_symbol
-        state = self._activity_provider.state_for(ticker)
         now = time.time()
-        threshold = self._threshold_for(asset)
+        if not MarketHoursService.is_market_open(asset, now):
+            with self._lock:
+                self._was_market_open[ticker] = False
+                self._triggered.discard(ticker)
+            return None
 
-        anomaly_kind = self._classify(state, now, threshold, baseline=self._baseline(state))
+        with self._lock:
+            was_open = self._was_market_open.get(ticker, True)
+            if not was_open:
+                self._market_opened_at[ticker] = now
+            self._was_market_open[ticker] = True
+            market_opened_at = self._market_opened_at.get(ticker, 0.0)
+
+        state = self._activity_provider.state_for(ticker)
+        threshold = self._threshold_for(asset)
+        effective_baseline = max(self._baseline(state), market_opened_at)
+
+        anomaly_kind = self._classify(state, now, threshold, baseline=effective_baseline)
         if anomaly_kind is not None:
             with self._lock:
                 if ticker in self._triggered:

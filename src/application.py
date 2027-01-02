@@ -59,6 +59,7 @@ from src.database.noop_database_manager import NoopDatabaseManager
 from src.database.repositories.providers.postgres_order_repository import PostgresOrderRepository
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.events.message_event_bus import MessageEventBus
+from src.exchange.clients.ibkr.ibkr_session import IBKRSessionRegistry
 from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
 from src.llm import LlmRuntimeManager, ToolFactory
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
@@ -218,6 +219,16 @@ class Application(ApplicationLoggingMixin):
 
         self._setup_service_clients(ExchangeRestService)
         self._setup_service_clients(ExchangeWebSocketService)
+        for asset in self._assets:
+            if (
+                asset.instrument_config is not None
+                and asset.exchange.value == "INTERACTIVE_BROKERS"
+            ):
+                IBKRSessionRegistry.get_or_create(
+                    asset.exchange.value
+                ).contract_resolver.register_config(
+                    asset.ticker_symbol, asset.instrument_config
+                )
         if self._exchange_credential_manager is not None:
             self._exchange_credential_manager.apply_database_credentials()
 
@@ -749,6 +760,7 @@ class Application(ApplicationLoggingMixin):
             self._reconciliation_engine.stop()
         if self._trading_engine:
             self._trading_engine.stop_application()
+        IBKRSessionRegistry.disconnect_all()
         if not self._is_backtest_mode and self._market_data_persistence is not None:
             self._market_data_persistence.stop_and_flush()
 

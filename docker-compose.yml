@@ -32,3 +32,24 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  ib-gateway:
+    image: ${IB_GATEWAY_IMAGE:-ghcr.io/gnzsnz/ib-gateway:10.30.1t}
+    container_name: ib-gateway
+    profiles: ["ibkr"]
+    restart: unless-stopped
+    environment:
+      TWS_USERID: ${IBKR_USERID:-}
+      TWS_PASSWORD: ${IBKR_PASSWORD:-}
+      TRADING_MODE: ${IBKR_TRADING_MODE:-paper}
+      READ_ONLY_API: ${IBKR_READ_ONLY_API:-no}
+      TWOFA_TIMEOUT_ACTION: restart
+    ports:
+      - "127.0.0.1:4001:4003"
+      - "127.0.0.1:4002:4004"
+    healthcheck:
+      test: [ "CMD-SHELL", "nc -z 127.0.0.1 4004 || nc -z 127.0.0.1 4003" ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
