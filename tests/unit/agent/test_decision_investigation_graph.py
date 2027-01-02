@@ -908,13 +908,20 @@ class TestDecisionInvestigationGraph:
                 )
             )
 
-        llm = FakeLlmAdapter([
-            DecisionExplanation(
-                summary="Order A investigated without mismatched decision B.",
-                causal_story="Only order A evidence retained.",
-                key_factors=["Order/decision mismatch"],
-            )
-        ])
+        mock_decision_tool = MagicMock()
+        mock_decision_tool.name = "inspect_trading_decision"
+        mock_decision_tool.invoke.return_value = "UNRELATED_DECISION_B_TOOL_OUTPUT"
+
+        llm = FakeLlmAdapter(
+            structured_results=[
+                DecisionExplanation(
+                    summary="Order A investigated without mismatched decision B.",
+                    causal_story="Only order A evidence retained.",
+                    key_factors=["Order/decision mismatch"],
+                )
+            ],
+            tools=[mock_decision_tool],
+        )
         graph = DecisionInvestigationGraph(llm=llm, db_manager=db).build()
         state = graph.invoke({
             "user_prompt": f"Debug order {order_a} decision {decision_b}",
@@ -923,6 +930,11 @@ class TestDecisionInvestigationGraph:
                 references=AgentReferences(order_id=order_a, decision_id=decision_b),
             ),
         })
+
+        mock_decision_tool.invoke.assert_not_called()
+        prompt_sent = llm.structured_calls[0][1]
+        assert "UNRELATED_DECISION_B_TOOL_OUTPUT" not in prompt_sent
+        assert "UNRELATED_DECISION_B_TOOL_OUTPUT" not in state["explanation"].causal_story
 
         evidence = state["evidence"]
         assert evidence.order_id == order_a
@@ -936,6 +948,7 @@ class TestDecisionInvestigationGraph:
         assert "#### Evidence Limitations" in rendered
         assert order_a in rendered
         assert decision_b in rendered
+        assert "UNRELATED_DECISION_B_TOOL_OUTPUT" not in rendered
 
     def test_load_timeline_prefers_order_anchor_over_approval_requested_at(self):
         order_anchor = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)

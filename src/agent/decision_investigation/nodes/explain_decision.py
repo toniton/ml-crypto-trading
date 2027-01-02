@@ -141,7 +141,7 @@ class ExplainDecisionNode:
                 )
             return "\n\n".join(parts)
 
-        if state.get("trading_decision") is None:
+        if state.get("trading_decision") is None and not state.get("order_decision_mismatch"):
             request = state.get("request")
             refs = (
                 (request.references if request and request.references else None)
