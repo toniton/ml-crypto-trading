@@ -28,6 +28,7 @@ class OrderDetail(BaseModel):
     slippage: Optional[float] = None
     decision_id: Optional[str] = None
     commit_hash: Optional[str] = None
+    rejection_reason: Optional[str] = None
 
 
 class OrderByDayResponse(BaseModel):
@@ -82,4 +83,5 @@ class OrderByDayService:
             slippage=slippage,
             decision_id=order.decision_id,
             commit_hash=order.commit_hash,
+            rejection_reason=order.rejection_reason,
         )

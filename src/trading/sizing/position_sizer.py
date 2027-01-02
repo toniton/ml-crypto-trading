@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_CEILING, ROUND_DOWN
 from typing import Optional
 
 from api.interfaces.account_balance import AccountBalance
@@ -130,3 +130,30 @@ class PositionSizer:
                 extra={"asset": asset.ticker_symbol},
             )
             return minimum_order_quantity
+
+    @staticmethod
+    def enforce_min_notional(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+            asset: Asset,
+            quantity: Decimal,
+            price: Decimal,
+            min_notional: Optional[Decimal],
+            quantity_step: Optional[Decimal] = None,
+    ) -> Decimal:
+        """Round quantity up to the smallest valid step that satisfies exchange min_notional."""
+        if min_notional is None or min_notional <= Decimal("0") or price <= Decimal("0"):
+            return quantity
+        if quantity * price >= min_notional:
+            return quantity
+
+        quantum = Decimal("1").scaleb(-asset.quantity_decimals)
+        step = (
+            quantity_step
+            if quantity_step is not None and quantity_step > Decimal("0")
+            else quantum
+        )
+        raw_min_qty = min_notional / price
+        steps_needed = (raw_min_qty / step).to_integral_value(rounding=ROUND_CEILING)
+        bumped = (steps_needed * step).quantize(quantum, rounding=ROUND_CEILING)
+        if bumped * price < min_notional:
+            bumped = (bumped + step).quantize(quantum, rounding=ROUND_CEILING)
+        return max(quantity, bumped)

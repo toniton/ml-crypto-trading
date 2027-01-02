@@ -41,6 +41,7 @@ class OrderDBVSEntityMapper:
                 strategy_attributions if isinstance(strategy_attributions, dict) else None
             ),
             regime=metadata.get("regime"),
+            rejection_reason=metadata.get("rejection_reason"),
         )
 
     @staticmethod
@@ -60,6 +61,8 @@ class OrderDBVSEntityMapper:
             metadata["strategy_attributions"] = order.strategy_attributions
         if order.regime is not None:
             metadata["regime"] = order.regime
+        if order.rejection_reason is not None:
+            metadata["rejection_reason"] = order.rejection_reason
 
         return OrderDao(
             uuid=order.uuid,

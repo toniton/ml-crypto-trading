@@ -9,7 +9,14 @@ from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.server.services.order_by_day_service import OrderByDayService
 
 
-def order_on(day_iso: str, action: TradeAction, status=OrderStatus.COMPLETED, hour=10, executed_offset_seconds=0.5):
+def order_on(
+    day_iso: str,
+    action: TradeAction,
+    status=OrderStatus.COMPLETED,
+    hour=10,
+    executed_offset_seconds=0.5,
+    rejection_reason=None,
+):
     dt = datetime.fromisoformat(day_iso).replace(hour=hour, tzinfo=timezone.utc)
     return Order(
         uuid=f"u-{day_iso}-{action.value}",
@@ -22,6 +29,7 @@ def order_on(day_iso: str, action: TradeAction, status=OrderStatus.COMPLETED, ho
         commit_hash="56339b9",
         executed_time=dt.timestamp() + executed_offset_seconds if status == OrderStatus.COMPLETED else None,
         status=status,
+        rejection_reason=rejection_reason,
     )
 
 
@@ -72,6 +80,21 @@ class TestOrderByDayService(unittest.TestCase):
         result = self.service.for_date(2026, 8, 8)
         self.assertEqual(result.count, 0)
         self.assertEqual(result.orders, [])
+
+    def test_rejection_reason_exposed_for_rejected_orders_only(self):
+        self.repo.get_by_date_range.return_value = [
+            order_on(
+                "2027-01-01",
+                TradeAction.BUY,
+                status=OrderStatus.REJECTED,
+                hour=4,
+                rejection_reason="BELOW_MIN_ORDER_SIZE (code 415)",
+            ),
+            order_on("2027-01-01", TradeAction.SELL, status=OrderStatus.COMPLETED, hour=5),
+        ]
+        result = self.service.for_date(2027, 1, 1)
+        self.assertEqual(result.orders[0].rejection_reason, "BELOW_MIN_ORDER_SIZE (code 415)")
+        self.assertIsNone(result.orders[1].rejection_reason)
 
 
 if __name__ == "__main__":
