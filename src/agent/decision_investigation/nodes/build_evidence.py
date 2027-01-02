@@ -45,14 +45,22 @@ class BuildEvidenceNode:
         resolved_commit = state.get("resolved_commit_hash")
         timeline_items = state.get("timeline_items") or []
 
+        has_execution_evidence = bool(order or trading_decision or runtime_errors)
+        has_explicit_proposal_ref = bool(refs and (refs.approval_id or refs.proposal_id))
+        use_approval = (
+            approval
+            if approval is not None and (not has_execution_evidence or has_explicit_proposal_ref)
+            else None
+        )
+
         asset = (
-            (approval.asset if approval else None)
+            (use_approval.asset if use_approval else None)
             or (order.ticker_symbol if order is not None else None)
             or (trading_decision.ticker_symbol if trading_decision is not None else None)
             or (refs.asset if refs else None)
         )
         base_commit = (
-            (approval.base_commit if approval else None)
+            (use_approval.base_commit if use_approval else None)
             or (refs.commit_hash if refs else None)
             or (order.commit_hash if order is not None else None)
             or (trading_decision.commit_hash if trading_decision is not None else None)
@@ -64,13 +72,12 @@ class BuildEvidenceNode:
         proposal_rationale: Optional[str] = None
         consistency_warnings: list[str] = []
         evidence_limitations: list[str] = []
-        has_execution_evidence = bool(order or trading_decision or runtime_errors)
 
         if order_decision_mismatch:
             evidence_limitations.append(order_decision_mismatch)
 
-        if approval and approval.proposed_change:
-            raw_changes = approval.proposed_change.get("changes", [])
+        if use_approval and use_approval.proposed_change:
+            raw_changes = use_approval.proposed_change.get("changes", [])
             for ch in raw_changes:
                 if isinstance(ch, dict):
                     change_obj = ConfigChange(
@@ -90,9 +97,9 @@ class BuildEvidenceNode:
                                 f"base commit has {actual_val!r}."
                             )
 
-            risks = approval.proposed_change.get("risks", [])
-            expected_effect = approval.proposed_change.get("expected_effect")
-            proposal_rationale = approval.description
+            risks = use_approval.proposed_change.get("risks", [])
+            expected_effect = use_approval.proposed_change.get("expected_effect")
+            proposal_rationale = use_approval.description
         else:
             diff_changes = state.get("commit_diff_changes") or []
             if diff_changes:
@@ -158,9 +165,9 @@ class BuildEvidenceNode:
             resolved_commit_hash=resolved_commit_str,
             commit_message=commit_message,
             commit_author=commit_author,
-            proposed_commit=approval.proposed_config_hash if approval else None,
-            approval_id=approval.id if approval else (refs.approval_id if refs else None),
-            proposal_id=approval.proposal_id if approval else (refs.proposal_id if refs else None),
+            proposed_commit=use_approval.proposed_config_hash if use_approval else None,
+            approval_id=use_approval.id if use_approval else (refs.approval_id if refs else None),
+            proposal_id=use_approval.proposal_id if use_approval else (refs.proposal_id if refs else None),
             order_id=(order.uuid if order is not None else None) or (refs.order_id if refs else None),
             decision_id=(
                 trading_decision.decision_id
@@ -179,7 +186,7 @@ class BuildEvidenceNode:
             proposal_rationale=proposal_rationale or commit_message,
             risks=risks,
             expected_effect=expected_effect,
-            approval_status=approval.status.value if approval and approval.status else None,
+            approval_status=use_approval.status.value if use_approval and use_approval.status else None,
             consistency_warnings=consistency_warnings,
             evidence_limitations=evidence_limitations,
         )

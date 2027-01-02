@@ -15,6 +15,7 @@ from src.agent.decision_investigation.graph import DecisionInvestigationGraph
 from src.agent.decision_investigation.models import DecisionExplanation
 from src.agent.decision_investigation.nodes.build_evidence import BuildEvidenceNode
 from src.agent.decision_investigation.nodes.load_timeline import LoadTimelineNode
+from src.agent.decision_investigation.nodes.resolve_commit import ResolveCommitNode
 from src.agent.gateway import AgentGateway
 from src.agent.router.models import AgentIntent, AgentReferences, AgentRoute
 from src.agent.runtime_debug.models import RuntimeErrorEvent
@@ -1007,6 +1008,220 @@ class TestDecisionInvestigationGraph:
         assert len(proposal_asset_calls) == 1
         assert proposal_asset_calls[0]["since"] == approval_time - timedelta(minutes=15)
         assert proposal_asset_calls[0]["until"] == approval_time + timedelta(minutes=2)
+
+    def test_order_only_investigation_does_not_attach_unrelated_approval_from_timeline(self):
+        db = _InMemoryDb()
+        order_id = "f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1"
+        created_dt = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_id,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=created_dt.timestamp(),
+                    commit_hash="e2e628b3",
+                    status=OrderStatus.REJECTED,
+                )
+            )
+
+        timeline_mock = MagicMock()
+        timeline_mock.list_items.return_value = [
+            {
+                "id": "tl-unrelated-approval",
+                "timestamp": created_dt.isoformat(),
+                "category": "APPROVAL",
+                "title": "Unrelated BTC proposal",
+                "summary": "Adjust BTC_USD consensus",
+                "metadata": {
+                    "id": "appr-unrelated-btc",
+                    "base_commit": "unrelated_commit_999",
+                    "asset": "BTC_USD",
+                    "proposed_change": {
+                        "changes": [
+                            {
+                                "path": "assets.BTC_USD.consensus.buy",
+                                "old_value": 0.5,
+                                "new_value": 0.8,
+                            }
+                        ]
+                    },
+                },
+            }
+        ]
+        vcs_mock = MagicMock()
+        vcs_mock.resolve_commit_hash.return_value = "e2e628b3"
+        vcs_mock.head.return_value = None
+        vcs_mock.checkout.return_value = None
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="Order investigated without unrelated approval.",
+                causal_story="Only persisted order evidence used.",
+                key_factors=["Order evidence"],
+            )
+        ])
+        graph = DecisionInvestigationGraph(
+            llm=llm,
+            timeline_projector=timeline_mock,
+            vcs=vcs_mock,
+            db_manager=db,
+        ).build()
+
+        state = graph.invoke({
+            "user_prompt": f"Debug order {order_id}",
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(order_id=order_id),
+            ),
+        })
+
+        assert state["approval"] is None
+        assert state["evidence"].configuration_changes == []
+        assert state["evidence"].base_commit == "e2e628b3"
+        vcs_mock.resolve_commit_hash.assert_called_once_with("e2e628b3")
+
+    def test_resolve_commit_and_build_evidence_ignore_unrelated_approval_when_order_present(self):
+        order = Order(
+            uuid="order-exec-commit",
+            provider_name="CRYPTO_DOT_COM",
+            ticker_symbol="CRO_USD",
+            price=Decimal("0.031050"),
+            quantity="32",
+            trade_action=TradeAction.BUY,
+            created_time=datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc).timestamp(),
+            commit_hash="order_commit_111",
+            status=OrderStatus.REJECTED,
+        )
+        approval = AgentApprovalRequest(
+            id="appr-wrong-commit",
+            agent_action_id="act-wrong",
+            action_type=AgentActionType.CREATE_PROPOSAL,
+            title="Wrong proposal",
+            description="Unrelated proposal",
+            base_commit="approval_commit_222",
+            asset="BTC_USD",
+            status=ApprovalStatus.PENDING,
+            proposed_change={
+                "changes": [
+                    {
+                        "path": "assets.BTC_USD.consensus.buy",
+                        "old_value": 0.5,
+                        "new_value": 0.9,
+                    }
+                ]
+            },
+        )
+        refs = AgentReferences(order_id=order.uuid)
+
+        vcs_mock = MagicMock()
+        vcs_mock.resolve_commit_hash.return_value = "order_commit_111"
+        vcs_mock.head.return_value = None
+        vcs_mock.checkout.return_value = None
+
+        ResolveCommitNode(vcs=vcs_mock)({
+            "order": order,
+            "approval": approval,
+            "references": refs,
+        })
+        vcs_mock.resolve_commit_hash.assert_called_once_with("order_commit_111")
+
+        result = BuildEvidenceNode()({
+            "order": order,
+            "approval": approval,
+            "references": refs,
+        })
+        assert result["evidence"].configuration_changes == []
+        assert result["evidence"].approval_id is None
+
+    def test_unlinked_order_and_executed_decision_same_ticker_treated_as_unverified(self):
+        db = _InMemoryDb()
+        order_a = "a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2"
+        decision_b = "dec_unlinked_cro_executed"
+        ts = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc).timestamp()
+
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_a,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=ts,
+                    commit_hash="e2e628b3",
+                    status=OrderStatus.REJECTED,
+                    decision_id=None,
+                )
+            )
+            uow.get_repository(PostgresTradingDecisionRepository).save(
+                TradingDecision(
+                    decision_id=decision_b,
+                    timestamp=ts,
+                    ticker_symbol="CRO_USD",
+                    exchange="CRYPTO_DOT_COM",
+                    trade_action=TradeAction.BUY,
+                    status=DecisionStatus.EXECUTED,
+                    commit_hash="e2e628b3",
+                    winning_strategy="BreakoutBuy",
+                    resulting_order_id=None,
+                    market_snapshot=MarketSnapshot(close_price=Decimal("0.031050")),
+                    regime_snapshot=RegimeSnapshot(
+                        regime="LOW_VOLATILITY",
+                        volatility=0.0006,
+                        trend_strength=0.0,
+                        spread=0.00032,
+                    ),
+                    consensus_snapshot=ConsensusSnapshot(
+                        action=TradeAction.BUY,
+                        votes={"BreakoutBuy": True},
+                        weights={"BreakoutBuy": 1.0},
+                        factor=1.0,
+                        quorum=True,
+                        quorum_margin=0.1,
+                        vote_ratio=1.0,
+                        winning_strategy="BreakoutBuy",
+                    ),
+                    sizing_snapshot=SizingSnapshot(
+                        calculated_quantity=Decimal("32"),
+                        min_quantity=Decimal("32"),
+                        final_quantity=Decimal("32"),
+                    ),
+                    portfolio_snapshot=PortfolioSnapshot(
+                        available_cash=Decimal("86.54"),
+                        total_equity=Decimal("88.53"),
+                    ),
+                    risk_evaluation=RiskEvaluation(passed=True),
+                )
+            )
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="Unlinked decision omitted.",
+                causal_story="No linking IDs between order and decision.",
+                key_factors=["Unverified link"],
+            )
+        ])
+        graph = DecisionInvestigationGraph(llm=llm, db_manager=db).build()
+        state = graph.invoke({
+            "user_prompt": f"Debug order {order_a} decision {decision_b}",
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(order_id=order_a, decision_id=decision_b),
+            ),
+        })
+
+        evidence = state["evidence"]
+        assert evidence.decision_summary is None
+        assert evidence.decision_id is None
+        assert any(
+            "linking identifier" in lim and order_a in lim and decision_b in lim
+            for lim in evidence.evidence_limitations
+        )
 
 
 

@@ -29,12 +29,16 @@ class ResolveCommitNode:
             and trading_decision.commit_hash != "HEAD"
             else None
         )
-        commit_ref = (
-            (approval.base_commit if approval and approval.base_commit else None)
-            or (refs.commit_hash if refs else None)
-            or order_commit
-            or decision_commit
-        )
+        execution_commit = order_commit or decision_commit
+        has_explicit_proposal_ref = bool(refs and (refs.approval_id or refs.proposal_id))
+        if execution_commit and not has_explicit_proposal_ref:
+            commit_ref = execution_commit
+        else:
+            commit_ref = (
+                (approval.base_commit if approval and approval.base_commit else None)
+                or (refs.commit_hash if refs else None)
+                or execution_commit
+            )
         resolved_commit_hash: Optional[str] = None
         commit_message: Optional[str] = None
         commit_author: Optional[str] = None

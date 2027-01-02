@@ -23,7 +23,7 @@ from src.database.repositories.providers.postgres_trading_decision_repository im
     PostgresTradingDecisionRepository,
 )
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
-from src.trading.decision.trading_decision import DecisionStatus, TradingDecision
+from src.trading.decision.trading_decision import TradingDecision
 
 _ERROR_WINDOW_MINUTES = 5
 _MAX_ORDER_ERRORS = 10
@@ -165,21 +165,13 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
                     "combining unrelated trades."
                 )
             if order.decision_id is None and trading_decision.resulting_order_id is None:
-                if order.ticker_symbol != trading_decision.ticker_symbol:
-                    return (
-                        f"Supplied order '{order.uuid}' ({order.ticker_symbol}) and "
-                        f"decision '{trading_decision.decision_id}' "
-                        f"({trading_decision.ticker_symbol}) target different assets "
-                        "with no linking IDs. Omitted the mismatched decision record "
-                        "to avoid combining unrelated trades."
-                    )
-                if trading_decision.status != DecisionStatus.EXECUTED:
-                    return (
-                        f"Supplied decision '{trading_decision.decision_id}' has status "
-                        f"'{trading_decision.status.value}' with no resulting order and "
-                        f"cannot have produced order '{order.uuid}'. Omitted the "
-                        "mismatched decision record to avoid combining unrelated trades."
-                    )
+                return (
+                    f"Neither order '{order.uuid}' nor decision "
+                    f"'{trading_decision.decision_id}' stores a linking identifier "
+                    "(order.decision_id / decision.resulting_order_id), so their "
+                    "relationship cannot be verified. Omitted the unlinked decision "
+                    "record to avoid combining unrelated trades."
+                )
             return None
 
         if (

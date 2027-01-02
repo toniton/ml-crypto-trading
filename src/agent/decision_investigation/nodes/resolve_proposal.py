@@ -22,6 +22,25 @@ class ResolveProposalNode:
         refs = (request.references if request and request.references else None) or state.get("references")
         approval: Optional[AgentApprovalRequest] = None
 
+        has_execution_target = bool(
+            state.get("order")
+            or state.get("trading_decision")
+            or state.get("runtime_errors")
+            or state.get("order_decision_mismatch")
+            or (refs and (refs.order_id or refs.decision_id))
+        )
+        has_explicit_proposal_ref = bool(
+            refs and (refs.approval_id or refs.proposal_id)
+        )
+        if has_execution_target and not has_explicit_proposal_ref:
+            return {"approval": None}
+
+        has_proposal_lookup_ref = bool(
+            refs and (refs.approval_id or refs.proposal_id or refs.commit_hash or refs.asset)
+        )
+        if not has_proposal_lookup_ref:
+            return {"approval": None}
+
         if self._approval_service and refs:
             approval = self._approval_service.find_approval(
                 approval_id=refs.approval_id,
@@ -36,6 +55,8 @@ class ResolveProposalNode:
         return {"approval": approval}
 
     def _resolve_from_timeline_projector(self, refs: Any) -> Optional[AgentApprovalRequest]:
+        if not (refs.approval_id or refs.proposal_id or refs.commit_hash or refs.asset):
+            return None
         try:
             candidates: list[dict[str, Any]] = []
             if refs.approval_id:
