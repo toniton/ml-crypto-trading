@@ -151,6 +151,7 @@ class AlpacaRestBuilder(ExchangeRestBuilder[T, R]):
                 new_params: dict[str, Any] = {
                     "symbols": api_symbol,
                     "timeframe": timeframe_str,
+                    "_ticker_symbol": ticker_symbol,
                 }
                 if start_iso is not None:
                     new_params["start"] = start_iso
@@ -172,7 +173,10 @@ class AlpacaRestBuilder(ExchangeRestBuilder[T, R]):
                 )
             else:
                 api_symbol = AlpacaSymbol.to_api_symbol(ticker_symbol, "us_equity")
-                new_params = {"timeframe": timeframe_str}
+                new_params = {
+                    "timeframe": timeframe_str,
+                    "_ticker_symbol": ticker_symbol,
+                }
                 if start_iso is not None:
                     new_params["start"] = start_iso
                 if end_iso is not None:

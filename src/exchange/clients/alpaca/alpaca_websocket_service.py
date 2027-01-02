@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future as ConcurrentFuture
 import json
 import random
 import threading
@@ -68,8 +69,9 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
         self._live_ws_url = cfg.live_websocket_endpoint.rstrip("/")
         self._data_ws_base = cfg.data_websocket_endpoint.rstrip("/")
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._shutdown_event: Optional[asyncio.Event] = None
         self._thread: Optional[threading.Thread] = None
-        self._tasks: dict[str, asyncio.Future[Any]] = {}
+        self._tasks: dict[str, asyncio.Future[Any] | ConcurrentFuture[Any]] = {}
         self._stream_tasks: list[asyncio.Future[Any]] = []
         self._subscriptions: dict[str, SubscriptionData] = {}
         self._ws_lock = threading.Lock()
@@ -142,44 +144,85 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
         """Stop all WebSocket streams, polling tasks, and background event loop."""
         self._is_running = False
         with self._ws_lock:
-            sockets = list(self._active_sockets.values())
-            self._active_sockets.clear()
-            self._connected_streams.clear()
-        if sockets and self._loop and self._loop.is_running():
-            for ws in sockets:
-                asyncio.run_coroutine_threadsafe(
-                    self._close_ws_quietly(ws), self._loop
-                )
-        for task in self._stream_tasks:
-            task.cancel()
-        self._stream_tasks.clear()
-        for task in list(self._tasks.values()):
-            task.cancel()
-        self._tasks.clear()
-        if self._loop and self._loop.is_running():
-            self._loop.call_soon_threadsafe(self._loop.stop)
+            loop = self._loop
+            shutdown_event = self._shutdown_event
+        if loop is not None and loop.is_running() and shutdown_event is not None:
+            loop.call_soon_threadsafe(shutdown_event.set)
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5)
         self.app_logger.info("Disconnected native Alpaca stream service")
 
     def _run_loop(self) -> None:
-        self._loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._loop)
-        self._stream_tasks = [
-            asyncio.ensure_future(self._run_trading_ws_loop(), loop=self._loop),
-            asyncio.ensure_future(self._run_data_ws_loop("stock"), loop=self._loop),
-            asyncio.ensure_future(self._run_data_ws_loop("crypto"), loop=self._loop),
-        ]
-        for sub_id, sub_data in list(self._subscriptions.items()):
-            self._tasks[sub_id] = asyncio.ensure_future(
-                self._poll_subscription(sub_data), loop=self._loop
-            )
-        self._loop.run_until_complete(self._wait_for_shutdown())
-        self._loop.close()
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        shutdown_event = asyncio.Event()
+        with self._ws_lock:
+            self._loop = loop
+            self._shutdown_event = shutdown_event
+        try:
+            if self._is_running:
+                self._stream_tasks = [
+                    asyncio.ensure_future(self._run_trading_ws_loop(), loop=loop),
+                    asyncio.ensure_future(self._run_data_ws_loop("stock"), loop=loop),
+                    asyncio.ensure_future(self._run_data_ws_loop("crypto"), loop=loop),
+                ]
+                with self._ws_lock:
+                    initial_subs = list(self._subscriptions.items())
+                for sub_id, sub_data in initial_subs:
+                    self._tasks[sub_id] = asyncio.ensure_future(
+                        self._poll_subscription(sub_data), loop=loop
+                    )
+                loop.run_until_complete(self._wait_for_shutdown(shutdown_event))
+        finally:
+            loop.close()
+            with self._ws_lock:
+                self._loop = None
+                self._shutdown_event = None
 
-    async def _wait_for_shutdown(self) -> None:
-        while self._is_running:
-            await asyncio.sleep(1.0)
+    async def _wait_for_shutdown(self, shutdown_event: asyncio.Event) -> None:
+        if self._is_running:
+            await shutdown_event.wait()
+        await self._shutdown_async()
+
+    async def _shutdown_async(self) -> None:
+        with self._ws_lock:
+            sockets = list(self._active_sockets.values())
+            self._active_sockets.clear()
+            self._connected_streams.clear()
+        if sockets:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(
+                        *(self._close_ws_quietly(ws) for ws in sockets),
+                        return_exceptions=True,
+                    ),
+                    timeout=2.0,
+                )
+            except asyncio.TimeoutError:
+                self.app_logger.debug("Timed out closing Alpaca WebSocket connections")
+
+        pending_tasks: list[asyncio.Future[Any]] = list(self._stream_tasks)
+        self._stream_tasks.clear()
+        with self._ws_lock:
+            poll_tasks = list(self._tasks.values())
+            self._tasks.clear()
+        for task in poll_tasks:
+            if isinstance(task, asyncio.Future):
+                pending_tasks.append(task)
+            else:
+                task.cancel()
+
+        for task in pending_tasks:
+            if not task.done():
+                task.cancel()
+        if pending_tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*pending_tasks, return_exceptions=True),
+                    timeout=3.0,
+                )
+            except asyncio.TimeoutError:
+                self.app_logger.debug("Timed out waiting for Alpaca tasks to cancel")
 
     def _collect_symbols_for_stream(self, stream_name: str) -> list[str]:
         symbols: list[str] = []
@@ -665,11 +708,15 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
     def unsubscribe(self, builder: ExchangeWebSocketBuilder) -> None:
         sub_data = builder.get_subscription_data()
         sub_id = builder.key or self._build_sub_id(sub_data.payload)
-        if sub_id in self._tasks:
-            self._tasks[sub_id].cancel()
-            del self._tasks[sub_id]
         with self._ws_lock:
+            task = self._tasks.pop(sub_id, None)
+            loop = self._loop
             removed = self._subscriptions.pop(sub_id, None)
+        if task is not None:
+            if isinstance(task, asyncio.Future) and loop is not None and loop.is_running():
+                loop.call_soon_threadsafe(task.cancel)
+            else:
+                task.cancel()
         if removed is not None:
             self.app_logger.info(
                 "Unsubscribed from %s for %s on %s",

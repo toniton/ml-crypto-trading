@@ -1,5 +1,7 @@
 from decimal import Decimal
 import json
+import threading
+import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -341,6 +343,22 @@ class TestAlpacaRestService(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             AlpacaRestBuilder().build_request("https://paper-api.alpaca.markets")
 
+    def test_rewrite_for_asset_class_candles_preserves_ticker_symbol(self) -> None:
+        builder = AlpacaRestBuilder().candles("MYCOIN_USD", Timeframe.HOUR1, limit=10)
+        builder.rewrite_for_asset_class("MYCOIN_USD", "crypto")
+        endpoint = builder.get_endpoint()
+        assert endpoint is not None
+        assert endpoint.path == "/v1beta3/crypto/us/bars"
+        assert builder.get_params()["symbols"] == "MYCOIN/USD"
+        assert builder.get_params()["_ticker_symbol"] == "MYCOIN_USD"
+
+        equity_builder = AlpacaRestBuilder().candles("BTC_USD", Timeframe.DAY1, limit=5)
+        equity_builder.rewrite_for_asset_class("BTC_USD", "us_equity")
+        eq_endpoint = equity_builder.get_endpoint()
+        assert eq_endpoint is not None
+        assert eq_endpoint.path == "/v2/stocks/BTC/bars"
+        assert equity_builder.get_params()["_ticker_symbol"] == "BTC_USD"
+
 
 class TestAlpacaWebSocketService(unittest.IsolatedAsyncioTestCase):
     def _build_service(self) -> AlpacaWebSocketService:
@@ -471,3 +489,25 @@ class TestAlpacaWebSocketService(unittest.IsolatedAsyncioTestCase):
         callback.assert_called_once()
         balances = bal_sub.parse(callback.call_args[0][2])
         assert balances[0].available_balance == Decimal("2500")
+
+    def test_disconnect_stops_event_loop_cleanly_without_pending_tasks(self) -> None:
+        service = self._build_service()
+        thread_errors: list[BaseException] = []
+        original_excepthook = threading.excepthook
+
+        def capture_excepthook(args: threading.ExceptHookArgs) -> None:
+            if args.exc_value is not None:
+                thread_errors.append(args.exc_value)
+
+        threading.excepthook = capture_excepthook
+        try:
+            service.connect(lambda *_args: None)
+            time.sleep(0.2)
+            service.disconnect()
+            assert service._thread is not None
+            assert not service._thread.is_alive()
+            assert service._loop is None
+            assert service._shutdown_event is None
+            assert not thread_errors
+        finally:
+            threading.excepthook = original_excepthook
