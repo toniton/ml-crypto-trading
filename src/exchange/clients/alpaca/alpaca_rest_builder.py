@@ -146,55 +146,35 @@ class AlpacaRestBuilder(ExchangeRestBuilder[T, R]):
             start_iso = self._params.get("start")
             end_iso = self._params.get("end")
             limit = self._params.get("limit")
-            if asset_class == "crypto":
-                api_symbol = AlpacaSymbol.to_api_symbol(ticker_symbol, "crypto")
-                new_params: dict[str, Any] = {
-                    "symbols": api_symbol,
-                    "timeframe": timeframe_str,
-                    "_ticker_symbol": ticker_symbol,
-                }
-                if start_iso is not None:
-                    new_params["start"] = start_iso
-                if end_iso is not None:
-                    new_params["end"] = end_iso
-                if limit is not None:
-                    new_params["limit"] = limit
-                self._set_endpoint(
-                    AlpacaEndpoint(
-                        path="/v1beta3/crypto/us/bars",
-                        private=True,
-                        mapper=self._mapper,
-                        http_method="GET",
-                        local_op="candles",
-                        api_scope="data",
-                        asset_class="crypto",
-                    ),
-                    params=new_params,
-                )
-            else:
-                api_symbol = AlpacaSymbol.to_api_symbol(ticker_symbol, "us_equity")
-                new_params = {
-                    "timeframe": timeframe_str,
-                    "_ticker_symbol": ticker_symbol,
-                }
-                if start_iso is not None:
-                    new_params["start"] = start_iso
-                if end_iso is not None:
-                    new_params["end"] = end_iso
-                if limit is not None:
-                    new_params["limit"] = limit
-                self._set_endpoint(
-                    AlpacaEndpoint(
-                        path=f"/v2/stocks/{quote(api_symbol, safe='')}/bars",
-                        private=True,
-                        mapper=self._mapper,
-                        http_method="GET",
-                        local_op="candles",
-                        api_scope="data",
-                        asset_class="us_equity",
-                    ),
-                    params=new_params,
-                )
+            api_symbol = AlpacaSymbol.to_api_symbol(ticker_symbol, asset_class)
+            new_params: dict[str, Any] = {
+                "symbols": api_symbol,
+                "timeframe": timeframe_str,
+                "_ticker_symbol": ticker_symbol,
+            }
+            if start_iso is not None:
+                new_params["start"] = start_iso
+            if end_iso is not None:
+                new_params["end"] = end_iso
+            if limit is not None:
+                new_params["limit"] = limit
+            path = (
+                "/v1beta3/crypto/us/bars"
+                if asset_class == "crypto"
+                else "/v2/stocks/bars"
+            )
+            self._set_endpoint(
+                AlpacaEndpoint(
+                    path=path,
+                    private=True,
+                    mapper=self._mapper,
+                    http_method="GET",
+                    local_op="candles",
+                    api_scope="data",
+                    asset_class=asset_class,
+                ),
+                params=new_params,
+            )
         elif self._endpoint.local_op == "create_order" and self._body is not None:
             api_symbol = AlpacaSymbol.to_api_symbol(ticker_symbol, asset_class)
             updated_body = dict(self._body)
@@ -292,6 +272,7 @@ class AlpacaRestBuilder(ExchangeRestBuilder[T, R]):
         )
         api_symbol = AlpacaSymbol.to_api_symbol(ticker_symbol, resolved_class)
         params: dict[str, Any] = {
+            "symbols": api_symbol,
             "timeframe": api_tf,
             "_ticker_symbol": ticker_symbol,
         }
@@ -302,11 +283,11 @@ class AlpacaRestBuilder(ExchangeRestBuilder[T, R]):
         if limit is not None:
             params["limit"] = min(10_000, max(1, int(limit)))
 
-        if resolved_class == "crypto":
-            params["symbols"] = api_symbol
-            path = "/v1beta3/crypto/us/bars"
-        else:
-            path = f"/v2/stocks/{quote(api_symbol, safe='')}/bars"
+        path = (
+            "/v1beta3/crypto/us/bars"
+            if resolved_class == "crypto"
+            else "/v2/stocks/bars"
+        )
 
         endpoint = AlpacaEndpoint(
             path=path,

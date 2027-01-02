@@ -224,29 +224,33 @@ class TestAlpacaRestService(unittest.TestCase):
         self._seed_asset_class("AAPL_USD", "us_equity")
         mock_exec.side_effect = [
             {
-                "bars": [
-                    {
-                        "t": "2026-01-15T15:00:00Z",
-                        "o": 100,
-                        "h": 102,
-                        "l": 99,
-                        "c": 101,
-                        "v": 10,
-                    }
-                ],
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2026-01-15T15:00:00Z",
+                            "o": 100,
+                            "h": 102,
+                            "l": 99,
+                            "c": 101,
+                            "v": 10,
+                        }
+                    ]
+                },
                 "next_page_token": "tok-2",
             },
             {
-                "bars": [
-                    {
-                        "t": "2026-01-15T16:00:00Z",
-                        "o": 101,
-                        "h": 105,
-                        "l": 100,
-                        "c": 104,
-                        "v": 20,
-                    }
-                ],
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2026-01-15T16:00:00Z",
+                            "o": 101,
+                            "h": 105,
+                            "l": 100,
+                            "c": 104,
+                            "v": 20,
+                        }
+                    ]
+                },
                 "next_page_token": None,
             },
         ]
@@ -254,7 +258,11 @@ class TestAlpacaRestService(unittest.TestCase):
             self.service.builder().candles("AAPL_USD", Timeframe.HOUR1)
         )
         assert mock_exec.call_count == 2
-        assert "page_token=tok-2" in mock_exec.call_args_list[1][0][0].full_url
+        first_url = mock_exec.call_args_list[0][0][0].full_url
+        second_url = mock_exec.call_args_list[1][0][0].full_url
+        assert first_url.startswith("https://data.alpaca.markets/v2/stocks/bars?")
+        assert "symbols=AAPL" in first_url
+        assert "page_token=tok-2" in second_url
         assert len(candles) == 2
         assert candles[1].close == Decimal("104")
 
@@ -377,7 +385,8 @@ class TestAlpacaRestService(unittest.TestCase):
         equity_builder.rewrite_for_asset_class("BTC_USD", "us_equity")
         eq_endpoint = equity_builder.get_endpoint()
         assert eq_endpoint is not None
-        assert eq_endpoint.path == "/v2/stocks/BTC/bars"
+        assert eq_endpoint.path == "/v2/stocks/bars"
+        assert equity_builder.get_params()["symbols"] == "BTC"
         assert equity_builder.get_params()["_ticker_symbol"] == "BTC_USD"
 
     @patch("src.exchange.clients.alpaca.alpaca_rest_service.RequestHelper.execute_request")

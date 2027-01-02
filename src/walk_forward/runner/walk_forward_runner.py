@@ -27,6 +27,7 @@ from src.configuration.strategy_config import StrategyConfig
 from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.execution_status import ExecutionStatus
 from src.database.noop_database_manager import NoopDatabaseManager
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.recorder.market_data_store import MarketDataStore
 from src.server.services.dataset_service import DatasetService
@@ -89,6 +90,10 @@ class WalkForwardRunner(ApplicationLoggingMixin):
         if source_type_val in ("recorded_market_data", "market_data"):
             ds_type = BacktestDataSourceType.MARKET_DATA
         elif source_type_val == "alpaca":
+            DatasetIntegrityGuard.validate_same_venue(
+                ExchangeProvidersEnum.ALPACA.value,
+                asset.exchange.value,
+            )
             ds_type = BacktestDataSourceType.ALPACA
             selected_timeframe = (
                 Timeframe(spec.data_source.timeframe.strip().upper())

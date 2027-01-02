@@ -24,10 +24,12 @@ from src.core.interfaces.exchange_credential_provider import ExchangeCredentialP
 from src.core.interfaces.execution_status import ExecutionStatus
 from src.database.noop_database_manager import NoopDatabaseManager
 from src.database.repositories.providers.postgres_backtest_repository import PostgresBacktestRepository
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.recorder.market_data_store import MarketDataStore
 from src.server.services.dataset_service import DatasetService
 from src.vcs.application.service import VCSService
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityGuard
 
 
 class BacktestApplicationService(ApplicationLoggingMixin):
@@ -89,14 +91,20 @@ class BacktestApplicationService(ApplicationLoggingMixin):
                 f"Available assets: {sorted(asset_map.keys())}"
             )
 
+        target_asset = asset_map[spec.ticker_symbol]
+        source_type_val = spec.data_source.source_type.value
+        if source_type_val == "alpaca":
+            DatasetIntegrityGuard.validate_same_venue(
+                ExchangeProvidersEnum.ALPACA.value,
+                target_asset.exchange.value,
+            )
+
         session_id = spec.session_id or generate_session_id()
         with self._db_manager.get_unit_of_work() as uow:
             repo = uow.get_repository(PostgresBacktestRepository)
             if repo.is_session_active(session_id) is True:
                 raise ValueError(f"Backtest session '{session_id}' is already active.")
 
-        target_asset = asset_map[spec.ticker_symbol]
-        source_type_val = spec.data_source.source_type.value
         selected_timeframe: Optional[Timeframe] = None
         if source_type_val in ("recorded_market_data", "market_data"):
             ds_type = BacktestDataSourceType.MARKET_DATA
