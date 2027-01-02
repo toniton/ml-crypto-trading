@@ -49,6 +49,7 @@ class TestTradingExecutorRetry(unittest.TestCase):
         container.protection_manager = self.protection_manager
         container.portfolio_risk_manager = self.portfolio_risk_manager
         container.websocket_manager = self.websocket_manager
+        container.rest_manager = None
         container.reconciliation_engine = MagicMock()
         container.health_monitor = None
         container.decision_manager = DecisionManager()

@@ -100,19 +100,6 @@ class OrderManager(ApplicationLoggingMixin):
                     self.app_logger.info(f"Order executed: {order.uuid}")
                 except RuntimeError as exc:
                     self.app_logger.error(f"Executing order failed. Order={order}: {exc}", exc_info=True)
-                    with self._intent_lock:
-                        self._in_flight_orders.pop(order.uuid, None)
-                    if self._event_bus:
-                        self._event_bus.publish(OrderRejectedEvent(
-                            symbol=order.ticker_symbol,
-                            order=order,
-                            reason=order.rejection_reason or str(exc),
-                        ))
-                        from src.agent.runtime_debug.error_extractor import ErrorExtractor  # pylint: disable=import-outside-toplevel
-                        runtime_err = ErrorExtractor.extract_runtime_error_from_order_exception(exc, order=order)
-                        self._event_bus.publish(RuntimeErrorCapturedEvent(
-                            event_payload=runtime_err.to_dict(),
-                        ))
             except queue.Empty:
                 pass
         self.app_logger.info("Order processing thread exiting")
@@ -332,6 +319,8 @@ class OrderManager(ApplicationLoggingMixin):
         except Exception as exc:
             order.status = OrderStatus.REJECTED
             order.rejection_reason = self._extract_rejection_reason(exc)
+            with self._intent_lock:
+                self._in_flight_orders.pop(order.uuid, None)
             try:
                 with self._database_manager.get_unit_of_work() as uow:
                     order_repository = uow.get_repository(PostgresOrderRepository)
@@ -340,7 +329,27 @@ class OrderManager(ApplicationLoggingMixin):
                 self.app_logger.warning(
                     f"Unable to persist rejected order {order.uuid}: {save_exc}"
                 )
+            try:
+                self._publish_rejection_events(order, exc)
+            except Exception as publish_exc:  # pylint: disable=broad-except
+                self.app_logger.warning(
+                    f"Unable to publish rejection events for order {order.uuid}: {publish_exc}"
+                )
             raise RuntimeError("Error executing and/or saving order:", order) from exc
+
+    def _publish_rejection_events(self, order: Order, exc: Exception) -> None:
+        if not self._event_bus:
+            return
+        self._event_bus.publish(OrderRejectedEvent(
+            symbol=order.ticker_symbol,
+            order=order,
+            reason=order.rejection_reason or str(exc),
+        ))
+        from src.agent.runtime_debug.error_extractor import ErrorExtractor  # pylint: disable=import-outside-toplevel
+        runtime_err = ErrorExtractor.extract_runtime_error_from_order_exception(exc, order=order)
+        self._event_bus.publish(RuntimeErrorCapturedEvent(
+            event_payload=runtime_err.to_dict(),
+        ))
 
     @staticmethod
     def _extract_rejection_reason(exc: Exception) -> str:

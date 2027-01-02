@@ -697,7 +697,7 @@ def test_trading_executor_rejects_buy_when_min_notional_bump_exceeds_available_b
 
 
 def test_trading_executor_skips_dust_sell_below_min_notional():
-    executor, asset, order_mgr, _ = _build_cro_executor(
+    executor, asset, order_mgr, decision_repo = _build_cro_executor(
         available_quote=Decimal("86.54"),
         available_base=Decimal("30"),
     )
@@ -705,3 +705,21 @@ def test_trading_executor_skips_dust_sell_below_min_notional():
     executor._process_sell_asset(asset)
 
     order_mgr.open_order.assert_not_called()
+    saved_decision: TradingDecision = decision_repo.save.call_args.args[0]
+    assert saved_decision.status == DecisionStatus.REJECTED
+    assert saved_decision.rejection_reason == "INSUFFICIENT_BALANCE"
+
+
+def test_trading_executor_rejects_sell_when_min_notional_step_bump_exceeds_available_base_balance():
+    executor, asset, order_mgr, decision_repo = _build_cro_executor(
+        available_quote=Decimal("86.54"),
+        available_base=Decimal("32.5"),
+    )
+
+    executor._process_sell_asset(asset)
+
+    order_mgr.open_order.assert_not_called()
+    saved_decision: TradingDecision = decision_repo.save.call_args.args[0]
+    assert saved_decision.status == DecisionStatus.REJECTED
+    assert saved_decision.rejection_reason == "INSUFFICIENT_BALANCE"
+    assert saved_decision.sizing_snapshot.final_quantity == Decimal("33")

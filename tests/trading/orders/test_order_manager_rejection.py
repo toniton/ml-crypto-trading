@@ -1,5 +1,6 @@
 # pylint: disable=protected-access
 from decimal import Decimal
+import threading
 from unittest.mock import MagicMock
 import pytest
 
@@ -9,7 +10,7 @@ from src.core.interfaces.database_manager import DatabaseManager
 from src.core.interfaces.trading_journal import TradingJournal
 from src.database.repositories.mappers.order_db_vs_entity_mapper import OrderDBVSEntityMapper
 from src.database.repositories.providers.postgres_order_repository import PostgresOrderRepository
-from src.events.message_event_bus import MessageEventBus
+from src.events.message_event_bus import CallbackSubscription, MessageEventBus
 from src.trading.decision.decision_manager import DecisionManager
 from src.trading.decision.trading_decision import (
     ConsensusSnapshot,
@@ -221,3 +222,106 @@ def test_decision_manager_falls_back_to_order_id_lookup_on_rejection():
     assert decision.status == DecisionStatus.REJECTED
     assert decision.rejection_reason == "EXCHANGE_REJECTED: BELOW_MIN_ORDER_SIZE (code 415)"
     decision_repo.get_by_order_id.assert_called_once_with("ord_2")
+
+
+def test_synchronous_open_order_failure_publishes_rejection_and_reconciles_decision():
+    mock_db = MagicMock(spec=DatabaseManager)
+    mock_uow = MagicMock()
+    mock_repo = MagicMock(spec=PostgresOrderRepository)
+    mock_uow.get_repository.return_value = mock_repo
+    mock_db.get_unit_of_work.return_value.__enter__.return_value = mock_uow
+
+    event_bus = MessageEventBus()
+    received: list[OrderRejectedEvent] = []
+    event_bus.subscribe(OrderRejectedEvent.__name__, CallbackSubscription(received.append))
+
+    decision = _make_decision("dec_sync", "ord_sync")
+    decision_repo = MagicMock()
+    decision_repo.get.return_value = decision
+    DecisionManager(repository=decision_repo, event_bus=event_bus)
+
+    mock_rest = MagicMock()
+    mock_rest.place_order.side_effect = ExchangeRequestError(
+        "HTTP error",
+        http_status=500,
+        response_body={"code": 415, "message": "BELOW_MIN_ORDER_SIZE"},
+    )
+    manager = OrderManager(
+        database_manager=mock_db,
+        trading_journal=MagicMock(spec=TradingJournal),
+        rest_manager=mock_rest,
+        websocket_manager=MagicMock(),
+        session_manager=MagicMock(),
+        event_bus=event_bus,
+        synchronous_execution=True,
+    )
+
+    with pytest.raises(RuntimeError):
+        manager.open_order(
+            ticker_symbol="CRO_USD",
+            provider_name="CRYPTO_DOT_COM",
+            quantity="32",
+            price=Decimal("0.031050"),
+            trade_action=TradeAction.BUY,
+            timestamp=1000.0,
+            commit_hash="e2e628b3",
+            uuid="ord_sync",
+            decision_id="dec_sync",
+        )
+
+    assert len(received) == 1
+    assert received[0].reason == "BELOW_MIN_ORDER_SIZE (code 415)"
+    assert decision.status == DecisionStatus.REJECTED
+    assert decision.rejection_reason == "EXCHANGE_REJECTED: BELOW_MIN_ORDER_SIZE (code 415)"
+    assert manager.has_outstanding_intent("CRO_USD", TradeAction.BUY) is False
+
+
+def test_queued_execution_failure_publishes_rejection_event_once():
+    mock_db = MagicMock(spec=DatabaseManager)
+    mock_uow = MagicMock()
+    mock_repo = MagicMock(spec=PostgresOrderRepository)
+    mock_uow.get_repository.return_value = mock_repo
+    mock_db.get_unit_of_work.return_value.__enter__.return_value = mock_uow
+
+    event_bus = MessageEventBus()
+    received: list[OrderRejectedEvent] = []
+
+    mock_rest = MagicMock()
+    mock_rest.place_order.side_effect = ExchangeRequestError(
+        "HTTP error",
+        http_status=500,
+        response_body={"code": 415, "message": "BELOW_MIN_ORDER_SIZE"},
+    )
+    manager = OrderManager(
+        database_manager=mock_db,
+        trading_journal=MagicMock(spec=TradingJournal),
+        rest_manager=mock_rest,
+        websocket_manager=MagicMock(),
+        session_manager=MagicMock(),
+        event_bus=event_bus,
+        synchronous_execution=False,
+    )
+
+    event_received = threading.Event()
+
+    def _capture(event: OrderRejectedEvent) -> None:
+        received.append(event)
+        event_received.set()
+
+    event_bus.subscribe(OrderRejectedEvent.__name__, CallbackSubscription(_capture))
+    manager.open_order(
+        ticker_symbol="CRO_USD",
+        provider_name="CRYPTO_DOT_COM",
+        quantity="32",
+        price=Decimal("0.031050"),
+        trade_action=TradeAction.BUY,
+        timestamp=1000.0,
+        commit_hash="e2e628b3",
+        uuid="ord_queued",
+        decision_id="dec_queued",
+    )
+    assert event_received.wait(timeout=5.0)
+    manager.stop()
+
+    assert len(received) == 1
+    assert manager.has_outstanding_intent("CRO_USD", TradeAction.BUY) is False

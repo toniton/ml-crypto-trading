@@ -48,6 +48,7 @@ class TestDynamicQuantity(unittest.TestCase):
         manager_container.protection_manager = self.protection_manager
         manager_container.portfolio_risk_manager = self.portfolio_risk_manager
         manager_container.websocket_manager = self.websocket_manager
+        manager_container.rest_manager = None
         manager_container.reconciliation_engine = MagicMock()
         manager_container.health_monitor = None
         manager_container.decision_manager = DecisionManager()

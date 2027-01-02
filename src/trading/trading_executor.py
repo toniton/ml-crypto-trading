@@ -858,17 +858,52 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
                 health_evaluation=health_eval,
             )
             self._submit_sell_order(asset, price, quantity, market_data, decision, trading_decision)
-        elif (
-            min_notional is not None
-            and base_balance.available_balance * price < min_notional
-        ):
+        else:
+            available_notional = base_balance.available_balance * price
+            if min_notional is not None and available_notional < min_notional:
+                rejection_detail = (
+                    f"Available balance {base_balance.available_balance} "
+                    f"(notional {available_notional}) is below exchange "
+                    f"min_notional={min_notional}"
+                )
+            else:
+                rejection_detail = (
+                    f"Available balance {base_balance.available_balance} is below "
+                    f"required SELL quantity {quantity_val}"
+                )
             self.app_logger.info(
-                "Skipping SELL for %s: available balance %s (notional %s) is below exchange min_notional=%s",
+                "Skipping SELL for %s: %s",
                 asset.ticker_symbol,
-                base_balance.available_balance,
-                base_balance.available_balance * price,
-                min_notional,
+                rejection_detail,
             )
+            self._publish_event(DecisionRejectedEvent(
+                symbol=asset.ticker_symbol,
+                action=TradeAction.SELL.value,
+                reason=DecisionRejectedReason.INSUFFICIENT_BALANCE.value,
+                details={
+                    "available_balance": str(base_balance.available_balance),
+                    "required_quantity": str(quantity_val),
+                    "min_notional": str(min_notional) if min_notional is not None else None,
+                },
+            ))
+            trading_decision = TradingDecision(
+                ticker_symbol=asset.ticker_symbol,
+                exchange=asset.exchange.value,
+                trade_action=TradeAction.SELL,
+                status=DecisionStatus.REJECTED,
+                rejection_reason=DecisionRejectedReason.INSUFFICIENT_BALANCE.value,
+                commit_hash=commit_hash,
+                winning_strategy=winning_strategy,
+                strategy_attributions=strategy_attributions,
+                market_snapshot=market_snapshot,
+                regime_snapshot=regime_snapshot,
+                consensus_snapshot=consensus_snapshot,
+                sizing_snapshot=sizing_snapshot,
+                portfolio_snapshot=portfolio_snapshot,
+                risk_evaluation=RiskEvaluation(passed=False, rejection_reason=rejection_detail),
+                health_evaluation=health_eval,
+            )
+            self._record_decision(trading_decision)
 
     def _submit_sell_order(
             self,
