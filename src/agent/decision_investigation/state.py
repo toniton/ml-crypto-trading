@@ -25,6 +25,7 @@ class DecisionInvestigationState(TypedDict, total=False):
     order: Optional[Order]
     trading_decision: Optional[TradingDecision]
     runtime_errors: list[RuntimeErrorEvent]
+    uncorroborated_runtime_errors: list[RuntimeErrorEvent]
     anchor_timestamp: Optional[datetime]
     approval: Optional[AgentApprovalRequest]
     resolved_commit_hash: Optional[str]

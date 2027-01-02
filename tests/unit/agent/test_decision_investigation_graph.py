@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -13,6 +13,7 @@ from src.agent.actions.models import AgentActionType, AgentApprovalRequest, Appr
 from src.agent.actions.service import AgentActionService, AgentApprovalService
 from src.agent.decision_investigation.graph import DecisionInvestigationGraph
 from src.agent.decision_investigation.models import DecisionExplanation
+from src.agent.decision_investigation.nodes.build_evidence import BuildEvidenceNode
 from src.agent.gateway import AgentGateway
 from src.agent.router.models import AgentIntent, AgentReferences, AgentRoute
 from src.agent.runtime_debug.models import RuntimeErrorEvent
@@ -522,5 +523,322 @@ class TestDecisionInvestigationGraph:
         limitations = state["evidence"].evidence_limitations
         assert any("no matching exchange/runtime error event" in lim for lim in limitations)
         assert not any("No persistent approval proposal record" in lim for lim in limitations)
+
+    def test_fallback_excludes_error_tagged_with_different_order_id(self):
+        db = _InMemoryDb()
+        order_a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        order_b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        created_dt = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_a,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=created_dt.timestamp(),
+                    commit_hash="e2e628b3",
+                    status=OrderStatus.REJECTED,
+                )
+            )
+            uow.get_repository(PostgresRuntimeIncidentRepository).add_error_event(
+                RuntimeErrorEvent(
+                    id=uuid4(),
+                    timestamp=created_dt + timedelta(seconds=5),
+                    severity=Severity.CRITICAL,
+                    component="trading.orders.order_manager",
+                    error_type="RuntimeError",
+                    message="OTHER_ORDER_INSUFFICIENT_BALANCE",
+                    asset="CRO_USD",
+                    order_id=order_b,
+                    exchange="CRYPTO_DOT_COM",
+                    exchange_code=308,
+                    commit_hash="e2e628b3",
+                    metadata={
+                        "order_quantity": "32",
+                        "order_price": "0.031050",
+                        "trade_action": "BUY",
+                    },
+                    fingerprint="fp-other-order",
+                )
+            )
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="No matching error for order A.",
+                causal_story="Other order error excluded.",
+                key_factors=["No matching error"],
+            )
+        ])
+        graph = DecisionInvestigationGraph(llm=llm, db_manager=db).build()
+        state = graph.invoke({
+            "user_prompt": f"Why was {order_a} rejected?",
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(order_id=order_a),
+            ),
+        })
+
+        evidence = state["evidence"]
+        assert evidence.runtime_errors == []
+        assert any(
+            "no matching exchange/runtime error event" in lim
+            for lim in evidence.evidence_limitations
+        )
+
+    def test_fallback_correlates_unlinked_error_by_order_metadata(self):
+        db = _InMemoryDb()
+        order_id = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        created_dt = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_id,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=created_dt.timestamp(),
+                    commit_hash="e2e628b3",
+                    status=OrderStatus.REJECTED,
+                )
+            )
+            incident_repo = uow.get_repository(PostgresRuntimeIncidentRepository)
+            incident_repo.add_error_event(
+                RuntimeErrorEvent(
+                    id=uuid4(),
+                    timestamp=created_dt + timedelta(seconds=3),
+                    severity=Severity.CRITICAL,
+                    component="trading.orders.order_manager",
+                    error_type="RuntimeError",
+                    message="BELOW_MIN_ORDER_SIZE",
+                    asset="CRO_USD",
+                    order_id=None,
+                    exchange="CRYPTO_DOT_COM",
+                    exchange_code=415,
+                    commit_hash="e2e628b3",
+                    metadata={
+                        "order_quantity": "32",
+                        "order_price": "0.03105",
+                        "trade_action": "BUY",
+                    },
+                    fingerprint="fp-unlinked-match",
+                )
+            )
+            incident_repo.add_error_event(
+                RuntimeErrorEvent(
+                    id=uuid4(),
+                    timestamp=created_dt + timedelta(seconds=4),
+                    severity=Severity.CRITICAL,
+                    component="trading.orders.order_manager",
+                    error_type="RuntimeError",
+                    message="CONFLICTING_ORDER_ERROR",
+                    asset="CRO_USD",
+                    order_id=None,
+                    exchange="CRYPTO_DOT_COM",
+                    exchange_code=308,
+                    commit_hash="e2e628b3",
+                    metadata={
+                        "order_quantity": "100",
+                        "order_price": "0.031050",
+                        "trade_action": "BUY",
+                    },
+                    fingerprint="fp-unlinked-conflict",
+                )
+            )
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="Matched BELOW_MIN_ORDER_SIZE via metadata.",
+                causal_story="Unlinked error corroborated by order fields.",
+                key_factors=["BELOW_MIN_ORDER_SIZE"],
+            )
+        ])
+        graph = DecisionInvestigationGraph(llm=llm, db_manager=db).build()
+        state = graph.invoke({
+            "user_prompt": f"Why was {order_id} rejected?",
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(order_id=order_id),
+            ),
+        })
+
+        evidence = state["evidence"]
+        assert [e["message"] for e in evidence.runtime_errors] == [
+            "BELOW_MIN_ORDER_SIZE"
+        ]
+
+    def test_fallback_flags_uncorroborated_unlinked_error_as_ambiguous(self):
+        db = _InMemoryDb()
+        order_id = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+        created_dt = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_id,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=created_dt.timestamp(),
+                    commit_hash="e2e628b3",
+                    status=OrderStatus.REJECTED,
+                )
+            )
+            uow.get_repository(PostgresRuntimeIncidentRepository).add_error_event(
+                RuntimeErrorEvent(
+                    id=uuid4(),
+                    timestamp=created_dt + timedelta(seconds=6),
+                    severity=Severity.ERROR,
+                    component="trading.orders.order_manager",
+                    error_type="RuntimeError",
+                    message="AMBIGUOUS_ASSET_ERROR",
+                    asset="CRO_USD",
+                    order_id=None,
+                    exchange="CRYPTO_DOT_COM",
+                    metadata={},
+                    fingerprint="fp-uncorroborated",
+                )
+            )
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="Unlinked error could not be attributed unambiguously.",
+                causal_story="No confirmed order-level error.",
+                key_factors=["Ambiguous error"],
+            )
+        ])
+        graph = DecisionInvestigationGraph(llm=llm, db_manager=db).build()
+        state = graph.invoke({
+            "user_prompt": f"Why was {order_id} rejected?",
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(order_id=order_id),
+            ),
+        })
+
+        evidence = state["evidence"]
+        assert evidence.runtime_errors == []
+        assert any(
+            "cannot be unambiguously attributed" in lim
+            and "AMBIGUOUS_ASSET_ERROR" in lim
+            for lim in evidence.evidence_limitations
+        )
+
+    def test_fallback_finds_in_window_error_during_newer_error_burst(self):
+        db = _InMemoryDb()
+        order_id = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+        created_dt = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_id,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=created_dt.timestamp(),
+                    commit_hash="e2e628b3",
+                    status=OrderStatus.REJECTED,
+                )
+            )
+            incident_repo = uow.get_repository(PostgresRuntimeIncidentRepository)
+            incident_repo.add_error_event(
+                RuntimeErrorEvent(
+                    id=uuid4(),
+                    timestamp=created_dt + timedelta(seconds=2),
+                    severity=Severity.CRITICAL,
+                    component="trading.orders.order_manager",
+                    error_type="RuntimeError",
+                    message="BELOW_MIN_ORDER_SIZE",
+                    asset="CRO_USD",
+                    order_id=None,
+                    exchange="CRYPTO_DOT_COM",
+                    exchange_code=415,
+                    commit_hash="e2e628b3",
+                    metadata={
+                        "order_quantity": "32",
+                        "order_price": "0.031050",
+                        "trade_action": "BUY",
+                    },
+                    fingerprint="fp-burst-target",
+                )
+            )
+            for offset_minutes in range(30, 42):
+                incident_repo.add_error_event(
+                    RuntimeErrorEvent(
+                        id=uuid4(),
+                        timestamp=created_dt + timedelta(minutes=offset_minutes),
+                        severity=Severity.ERROR,
+                        component="trading.orders.order_manager",
+                        error_type="RuntimeError",
+                        message=f"BURST_NOISE_{offset_minutes}",
+                        asset="CRO_USD",
+                        order_id=None,
+                        exchange="CRYPTO_DOT_COM",
+                        fingerprint=f"fp-burst-noise-{offset_minutes}",
+                    )
+                )
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="Found in-window rejection despite newer error burst.",
+                causal_story="SQL window filter avoided truncation.",
+                key_factors=["BELOW_MIN_ORDER_SIZE"],
+            )
+        ])
+        graph = DecisionInvestigationGraph(llm=llm, db_manager=db).build()
+        state = graph.invoke({
+            "user_prompt": f"Why was {order_id} rejected?",
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(order_id=order_id),
+            ),
+        })
+
+        evidence = state["evidence"]
+        assert [e["message"] for e in evidence.runtime_errors] == [
+            "BELOW_MIN_ORDER_SIZE"
+        ]
+
+    def test_build_evidence_filters_all_timeline_items_before_capping(self):
+        anchor = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)
+        timeline_items = [
+            {
+                "timestamp": (anchor + timedelta(seconds=idx)).isoformat(),
+                "category": "HEARTBEAT",
+                "title": f"Routine tick {idx}",
+                "summary": "No issue",
+            }
+            for idx in range(12)
+        ]
+        timeline_items.append({
+            "timestamp": (anchor + timedelta(seconds=15)).isoformat(),
+            "category": "ANOMALY",
+            "title": "Starvation Detected",
+            "summary": "CRO_USD had zero fills",
+        })
+        for idx in range(12):
+            timeline_items.append({
+                "timestamp": (anchor + timedelta(seconds=20 + idx)).isoformat(),
+                "category": "ERROR",
+                "title": f"Triggering Error {idx}",
+                "summary": "Repeated failure",
+            })
+
+        result = BuildEvidenceNode()({
+            "anchor_timestamp": anchor,
+            "timeline_items": timeline_items,
+        })
+
+        triggering = result["evidence"].triggering_events
+        assert len(triggering) == 10
+        assert triggering[0]["title"] == "Starvation Detected"
+
 
 

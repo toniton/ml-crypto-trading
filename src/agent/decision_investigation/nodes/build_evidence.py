@@ -21,6 +21,8 @@ _TRIGGER_EVENT_KEYWORDS = (
     "ORDER",
 )
 _TIMELINE_RELEVANCE_WINDOW = timedelta(minutes=10)
+_MAX_TRIGGERING_EVENTS = 10
+_MAX_UNCORROBORATED_MESSAGES = 3
 
 
 class BuildEvidenceNode:
@@ -36,6 +38,7 @@ class BuildEvidenceNode:
         order = state.get("order")
         trading_decision = state.get("trading_decision")
         runtime_errors = state.get("runtime_errors") or []
+        uncorroborated_errors = state.get("uncorroborated_runtime_errors") or []
         anchor_timestamp = state.get("anchor_timestamp")
         base_config = state.get("base_config")
         resolved_commit = state.get("resolved_commit_hash")
@@ -106,10 +109,26 @@ class BuildEvidenceNode:
                 )
 
         if order is not None and order.status == OrderStatus.REJECTED and not runtime_errors:
-            evidence_limitations.append(
-                "Order status is REJECTED, but no matching exchange/runtime error "
-                "event was found in storage for this order."
-            )
+            if uncorroborated_errors:
+                messages = list(
+                    dict.fromkeys(
+                        err.message for err in uncorroborated_errors if err.message
+                    )
+                )[:_MAX_UNCORROBORATED_MESSAGES]
+                details = (
+                    f" ({'; '.join(messages)})" if messages else ""
+                )
+                evidence_limitations.append(
+                    "Order status is REJECTED and no order-linked exchange/runtime error "
+                    f"matched this order directly; {len(uncorroborated_errors)} unlinked "
+                    "asset-level error(s) occurred within +/-5 minutes and cannot be "
+                    f"unambiguously attributed to this order{details}."
+                )
+            else:
+                evidence_limitations.append(
+                    "Order status is REJECTED, but no matching exchange/runtime error "
+                    "event was found in storage for this order."
+                )
 
         triggering_events = self._filter_triggering_events(timeline_items, anchor_timestamp)
         order_summary = self._serialize_order(order) if order is not None else None
@@ -175,7 +194,7 @@ class BuildEvidenceNode:
         anchor_timestamp: Optional[datetime],
     ) -> list[dict[str, Any]]:
         triggering_events: list[dict[str, Any]] = []
-        for item in timeline_items[:10]:
+        for item in timeline_items:
             if anchor_timestamp is not None and not cls._is_within_window(
                 item.get("timestamp"), anchor_timestamp
             ):
@@ -190,6 +209,8 @@ class BuildEvidenceNode:
                     "title": title,
                     "summary": summary,
                 })
+                if len(triggering_events) >= _MAX_TRIGGERING_EVENTS:
+                    break
         return triggering_events
 
     @staticmethod

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -45,6 +46,7 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
         order: Optional[Order] = None
         trading_decision: Optional[TradingDecision] = None
         runtime_errors: list[RuntimeErrorEvent] = []
+        uncorroborated_runtime_errors: list[RuntimeErrorEvent] = []
         anchor_timestamp: Optional[datetime] = None
 
         try:
@@ -59,11 +61,13 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
                 )
                 order = self._load_order(order_repo, target_order_id)
                 anchor_timestamp = self._resolve_anchor(order, trading_decision)
-                runtime_errors = self._load_runtime_errors(
-                    incident_repo=incident_repo,
-                    order_id=target_order_id,
-                    order=order,
-                    anchor_timestamp=anchor_timestamp,
+                runtime_errors, uncorroborated_runtime_errors = (
+                    self._load_runtime_errors(
+                        incident_repo=incident_repo,
+                        order_id=target_order_id,
+                        order=order,
+                        anchor_timestamp=anchor_timestamp,
+                    )
                 )
                 if anchor_timestamp is None and runtime_errors:
                     anchor_timestamp = self._ensure_utc(runtime_errors[0].timestamp)
@@ -79,6 +83,7 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
             "order": order,
             "trading_decision": trading_decision,
             "runtime_errors": runtime_errors,
+            "uncorroborated_runtime_errors": uncorroborated_runtime_errors,
             "anchor_timestamp": anchor_timestamp,
         }
 
@@ -141,7 +146,7 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
         order_id: Optional[str],
         order: Optional[Order],
         anchor_timestamp: Optional[datetime],
-    ) -> list[RuntimeErrorEvent]:
+    ) -> tuple[list[RuntimeErrorEvent], list[RuntimeErrorEvent]]:
         if order_id:
             direct = incident_repo.get_error_events_by_order_id(
                 order_id=order_id,
@@ -149,27 +154,81 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
             )
             valid_direct = [e for e in direct if isinstance(e, RuntimeErrorEvent)]
             if valid_direct:
-                return valid_direct
+                return valid_direct, []
 
         if (
             order is not None
             and order.status == OrderStatus.REJECTED
             and anchor_timestamp is not None
         ):
+            window = timedelta(minutes=_ERROR_WINDOW_MINUTES)
+            since = anchor_timestamp - window
+            until = anchor_timestamp + window
             recent = incident_repo.get_recent_error_events(
                 asset=order.ticker_symbol,
                 exchange=order.provider_name,
                 limit=_MAX_ORDER_ERRORS,
+                since=since,
+                until=until,
             )
-            window = timedelta(minutes=_ERROR_WINDOW_MINUTES)
-            return [
-                e
-                for e in recent
-                if isinstance(e, RuntimeErrorEvent)
-                and abs(cls._ensure_utc(e.timestamp) - anchor_timestamp) <= window
-            ]
+            confirmed: list[RuntimeErrorEvent] = []
+            uncorroborated: list[RuntimeErrorEvent] = []
+            for event in recent:
+                if not isinstance(event, RuntimeErrorEvent):
+                    continue
+                if abs(cls._ensure_utc(event.timestamp) - anchor_timestamp) > window:
+                    continue
+                if event.order_id:
+                    if order_id and event.order_id == order_id:
+                        confirmed.append(event)
+                    continue
+                classification = cls._correlate_unlinked_error(event=event, order=order)
+                if classification == "matched":
+                    confirmed.append(event)
+                elif classification == "uncorroborated":
+                    uncorroborated.append(event)
+            return confirmed, [] if confirmed else uncorroborated
 
-        return []
+        return [], []
+
+    @classmethod
+    def _correlate_unlinked_error(
+        cls,
+        event: RuntimeErrorEvent,
+        order: Order,
+    ) -> str:
+        if (
+            event.commit_hash
+            and order.commit_hash
+            and event.commit_hash != order.commit_hash
+        ):
+            return "conflicting"
+
+        meta = event.metadata or {}
+        has_order_field_match = False
+
+        if "order_quantity" in meta and meta["order_quantity"] is not None:
+            if not cls._decimals_equal(meta["order_quantity"], order.quantity):
+                return "conflicting"
+            has_order_field_match = True
+
+        if "order_price" in meta and meta["order_price"] is not None:
+            if not cls._decimals_equal(meta["order_price"], order.price):
+                return "conflicting"
+            has_order_field_match = True
+
+        if "trade_action" in meta and meta["trade_action"] is not None:
+            if str(meta["trade_action"]).upper() != order.trade_action.value.upper():
+                return "conflicting"
+
+        return "matched" if has_order_field_match else "uncorroborated"
+
+    @staticmethod
+    def _decimals_equal(raw_left: Any, raw_right: Any) -> bool:
+        try:
+            return Decimal(str(raw_left)) == Decimal(str(raw_right))
+        except InvalidOperation:
+            return False
 
     @staticmethod
     def _ensure_utc(ts: datetime) -> datetime:

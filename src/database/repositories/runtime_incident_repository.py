@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
 
@@ -50,6 +51,8 @@ class RuntimeIncidentRepository(BaseRepository[RuntimeIncident], metaclass=abc.A
             asset: Optional[str] = None,
             exchange: Optional[str] = None,
             limit: int = 20,
+            since: Optional[datetime] = None,
+            until: Optional[datetime] = None,
     ) -> List[RuntimeErrorEvent]:
         raise NotImplementedError()
 

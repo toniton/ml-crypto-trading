@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, List, Optional
 from uuid import UUID
 
@@ -161,12 +162,24 @@ class PostgresRuntimeIncidentRepository(RuntimeIncidentRepository):
             asset: Optional[str] = None,
             exchange: Optional[str] = None,
             limit: int = 20,
+            since: Optional[datetime] = None,
+            until: Optional[datetime] = None,
     ) -> List[RuntimeErrorEvent]:
         query = self.database_session.query(RuntimeErrorEventDao)
         if asset:
             query = query.filter(RuntimeErrorEventDao.asset == asset)
         if exchange:
             query = query.filter(RuntimeErrorEventDao.exchange == exchange)
+        if since is not None:
+            since_utc = (
+                since.astimezone(timezone.utc) if since.tzinfo is not None else since
+            )
+            query = query.filter(RuntimeErrorEventDao.timestamp >= since_utc)
+        if until is not None:
+            until_utc = (
+                until.astimezone(timezone.utc) if until.tzinfo is not None else until
+            )
+            query = query.filter(RuntimeErrorEventDao.timestamp <= until_utc)
         rows = query.order_by(RuntimeErrorEventDao.timestamp.desc()).limit(limit).all()
         return [self._to_error_event_model(r) for r in rows]
 

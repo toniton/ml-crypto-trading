@@ -27,7 +27,7 @@ class DecisionEvidence(BaseModel):
         description="Persisted trading decision snapshot",
     )
     runtime_errors: list[dict[str, Any]] = Field(
-        default=list,
+        default_factory=list,
         description="Recorded exchange/runtime errors linked to this order",
     )
     configuration_changes: list[ConfigChange] = Field(default_factory=list, description="Configuration changes from proposal")
