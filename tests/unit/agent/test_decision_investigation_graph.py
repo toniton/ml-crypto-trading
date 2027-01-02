@@ -14,6 +14,7 @@ from src.agent.actions.service import AgentActionService, AgentApprovalService
 from src.agent.decision_investigation.graph import DecisionInvestigationGraph
 from src.agent.decision_investigation.models import DecisionExplanation
 from src.agent.decision_investigation.nodes.build_evidence import BuildEvidenceNode
+from src.agent.decision_investigation.nodes.load_timeline import LoadTimelineNode
 from src.agent.gateway import AgentGateway
 from src.agent.router.models import AgentIntent, AgentReferences, AgentRoute
 from src.agent.runtime_debug.models import RuntimeErrorEvent
@@ -523,6 +524,9 @@ class TestDecisionInvestigationGraph:
         limitations = state["evidence"].evidence_limitations
         assert any("no matching exchange/runtime error event" in lim for lim in limitations)
         assert not any("No persistent approval proposal record" in lim for lim in limitations)
+        rendered = state["presentation"].blocks[0]["content"]
+        assert "#### Evidence Limitations" in rendered
+        assert "no matching exchange/runtime error event" in rendered
 
     def test_fallback_excludes_error_tagged_with_different_order_id(self):
         db = _InMemoryDb()
@@ -839,6 +843,157 @@ class TestDecisionInvestigationGraph:
         triggering = result["evidence"].triggering_events
         assert len(triggering) == 10
         assert triggering[0]["title"] == "Starvation Detected"
+
+    def test_mismatched_order_and_decision_omits_unrelated_decision_and_warns(self):
+        db = _InMemoryDb()
+        order_a = "11111111-1111-1111-1111-111111111111"
+        order_b = "22222222-2222-2222-2222-222222222222"
+        decision_a = "dec_order_a"
+        decision_b = "dec_order_b"
+        ts = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc).timestamp()
+
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_a,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=ts,
+                    commit_hash="e2e628b3",
+                    status=OrderStatus.REJECTED,
+                    decision_id=decision_a,
+                )
+            )
+            uow.get_repository(PostgresTradingDecisionRepository).save(
+                TradingDecision(
+                    decision_id=decision_b,
+                    timestamp=ts + 60,
+                    ticker_symbol="BTC_USD",
+                    exchange="CRYPTO_DOT_COM",
+                    trade_action=TradeAction.SELL,
+                    status=DecisionStatus.EXECUTED,
+                    commit_hash="e2e628b3",
+                    winning_strategy="OtherStrategy",
+                    resulting_order_id=order_b,
+                    market_snapshot=MarketSnapshot(close_price=Decimal("90000")),
+                    regime_snapshot=RegimeSnapshot(
+                        regime="HIGH_VOLATILITY",
+                        volatility=0.02,
+                        trend_strength=0.5,
+                        spread=0.0001,
+                    ),
+                    consensus_snapshot=ConsensusSnapshot(
+                        action=TradeAction.SELL,
+                        votes={"OtherStrategy": True},
+                        weights={"OtherStrategy": 1.0},
+                        factor=1.0,
+                        quorum=True,
+                        quorum_margin=0.2,
+                        vote_ratio=1.0,
+                        winning_strategy="OtherStrategy",
+                    ),
+                    sizing_snapshot=SizingSnapshot(
+                        calculated_quantity=Decimal("0.01"),
+                        min_quantity=Decimal("0.001"),
+                        final_quantity=Decimal("0.01"),
+                    ),
+                    portfolio_snapshot=PortfolioSnapshot(
+                        available_cash=Decimal("100"),
+                        total_equity=Decimal("1000"),
+                    ),
+                    risk_evaluation=RiskEvaluation(passed=True),
+                )
+            )
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="Order A investigated without mismatched decision B.",
+                causal_story="Only order A evidence retained.",
+                key_factors=["Order/decision mismatch"],
+            )
+        ])
+        graph = DecisionInvestigationGraph(llm=llm, db_manager=db).build()
+        state = graph.invoke({
+            "user_prompt": f"Debug order {order_a} decision {decision_b}",
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(order_id=order_a, decision_id=decision_b),
+            ),
+        })
+
+        evidence = state["evidence"]
+        assert evidence.order_id == order_a
+        assert evidence.decision_summary is None
+        assert evidence.decision_id == decision_a
+        assert any(
+            order_a in lim and decision_b in lim
+            for lim in evidence.evidence_limitations
+        )
+        rendered = state["presentation"].blocks[0]["content"]
+        assert "#### Evidence Limitations" in rendered
+        assert order_a in rendered
+        assert decision_b in rendered
+
+    def test_load_timeline_prefers_order_anchor_over_approval_requested_at(self):
+        order_anchor = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc)
+        approval_time = datetime(2027, 1, 1, 16, 0, 0, tzinfo=timezone.utc)
+        approval = AgentApprovalRequest(
+            id="appr-unrelated",
+            agent_action_id="act-unrelated",
+            action_type=AgentActionType.CREATE_PROPOSAL,
+            title="Unrelated approval",
+            description="Later approval",
+            base_commit="e2e628b3",
+            asset="CRO_USD",
+            status=ApprovalStatus.PENDING,
+            requested_at=approval_time,
+        )
+        order = Order(
+            uuid="order-anchor-test",
+            provider_name="CRYPTO_DOT_COM",
+            ticker_symbol="CRO_USD",
+            price=Decimal("0.031050"),
+            quantity="32",
+            trade_action=TradeAction.BUY,
+            created_time=order_anchor.timestamp(),
+            commit_hash="e2e628b3",
+            status=OrderStatus.REJECTED,
+        )
+
+        timeline_mock = MagicMock()
+        timeline_mock.list_items.return_value = []
+        node = LoadTimelineNode(timeline_projector=timeline_mock)
+
+        node({
+            "anchor_timestamp": order_anchor,
+            "approval": approval,
+            "order": order,
+        })
+        asset_calls = [
+            call.kwargs
+            for call in timeline_mock.list_items.call_args_list
+            if call.kwargs.get("entity_type") == "ASSET"
+        ]
+        assert len(asset_calls) == 1
+        assert asset_calls[0]["since"] == order_anchor - timedelta(minutes=5)
+        assert asset_calls[0]["until"] == order_anchor + timedelta(minutes=5)
+
+        timeline_mock.reset_mock()
+        node({
+            "anchor_timestamp": None,
+            "approval": approval,
+        })
+        proposal_asset_calls = [
+            call.kwargs
+            for call in timeline_mock.list_items.call_args_list
+            if call.kwargs.get("entity_type") == "ASSET"
+        ]
+        assert len(proposal_asset_calls) == 1
+        assert proposal_asset_calls[0]["since"] == approval_time - timedelta(minutes=15)
+        assert proposal_asset_calls[0]["until"] == approval_time + timedelta(minutes=2)
 
 
 

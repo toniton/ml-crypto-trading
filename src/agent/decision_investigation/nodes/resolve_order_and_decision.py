@@ -23,7 +23,7 @@ from src.database.repositories.providers.postgres_trading_decision_repository im
     PostgresTradingDecisionRepository,
 )
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
-from src.trading.decision.trading_decision import TradingDecision
+from src.trading.decision.trading_decision import DecisionStatus, TradingDecision
 
 _ERROR_WINDOW_MINUTES = 5
 _MAX_ORDER_ERRORS = 10
@@ -47,6 +47,7 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
         trading_decision: Optional[TradingDecision] = None
         runtime_errors: list[RuntimeErrorEvent] = []
         uncorroborated_runtime_errors: list[RuntimeErrorEvent] = []
+        order_decision_mismatch: Optional[str] = None
         anchor_timestamp: Optional[datetime] = None
 
         try:
@@ -60,6 +61,13 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
                     trading_decision.resulting_order_id if trading_decision else None
                 )
                 order = self._load_order(order_repo, target_order_id)
+                order_decision_mismatch = self._validate_order_decision_relationship(
+                    order=order,
+                    trading_decision=trading_decision,
+                    requested_order_id=refs.order_id,
+                )
+                if order_decision_mismatch is not None:
+                    trading_decision = None
                 anchor_timestamp = self._resolve_anchor(order, trading_decision)
                 runtime_errors, uncorroborated_runtime_errors = (
                     self._load_runtime_errors(
@@ -84,6 +92,7 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
             "trading_decision": trading_decision,
             "runtime_errors": runtime_errors,
             "uncorroborated_runtime_errors": uncorroborated_runtime_errors,
+            "order_decision_mismatch": order_decision_mismatch,
             "anchor_timestamp": anchor_timestamp,
         }
 
@@ -127,6 +136,64 @@ class ResolveOrderAndDecisionNode(ApplicationLoggingMixin):
             return None
         candidate = order_repo.get(order_id)
         return candidate if isinstance(candidate, Order) else None
+
+    @staticmethod
+    def _validate_order_decision_relationship(
+        order: Optional[Order],
+        trading_decision: Optional[TradingDecision],
+        requested_order_id: Optional[str],
+    ) -> Optional[str]:
+        if trading_decision is None:
+            return None
+
+        if order is not None:
+            if order.decision_id is not None and order.decision_id != trading_decision.decision_id:
+                return (
+                    f"Supplied order '{order.uuid}' is linked to decision "
+                    f"'{order.decision_id}', not supplied decision "
+                    f"'{trading_decision.decision_id}'. Omitted the mismatched "
+                    "decision record to avoid combining unrelated trades."
+                )
+            if (
+                trading_decision.resulting_order_id is not None
+                and trading_decision.resulting_order_id != order.uuid
+            ):
+                return (
+                    f"Supplied decision '{trading_decision.decision_id}' produced order "
+                    f"'{trading_decision.resulting_order_id}', not supplied order "
+                    f"'{order.uuid}'. Omitted the mismatched decision record to avoid "
+                    "combining unrelated trades."
+                )
+            if order.decision_id is None and trading_decision.resulting_order_id is None:
+                if order.ticker_symbol != trading_decision.ticker_symbol:
+                    return (
+                        f"Supplied order '{order.uuid}' ({order.ticker_symbol}) and "
+                        f"decision '{trading_decision.decision_id}' "
+                        f"({trading_decision.ticker_symbol}) target different assets "
+                        "with no linking IDs. Omitted the mismatched decision record "
+                        "to avoid combining unrelated trades."
+                    )
+                if trading_decision.status != DecisionStatus.EXECUTED:
+                    return (
+                        f"Supplied decision '{trading_decision.decision_id}' has status "
+                        f"'{trading_decision.status.value}' with no resulting order and "
+                        f"cannot have produced order '{order.uuid}'. Omitted the "
+                        "mismatched decision record to avoid combining unrelated trades."
+                    )
+            return None
+
+        if (
+            requested_order_id
+            and trading_decision.resulting_order_id is not None
+            and trading_decision.resulting_order_id != requested_order_id
+        ):
+            return (
+                f"Supplied decision '{trading_decision.decision_id}' produced order "
+                f"'{trading_decision.resulting_order_id}', not requested order "
+                f"'{requested_order_id}'. Omitted the mismatched decision record to "
+                "avoid combining unrelated trades."
+            )
+        return None
 
     @staticmethod
     def _resolve_anchor(

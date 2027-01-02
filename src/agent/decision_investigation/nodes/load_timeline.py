@@ -45,12 +45,12 @@ class LoadTimelineNode:
 
         since = None
         until = None
-        if approval and approval.requested_at:
-            since = approval.requested_at - timedelta(minutes=15)
-            until = approval.requested_at + timedelta(minutes=2)
-        elif anchor_timestamp is not None:
+        if anchor_timestamp is not None:
             since = anchor_timestamp - timedelta(minutes=5)
             until = anchor_timestamp + timedelta(minutes=5)
+        elif approval and approval.requested_at:
+            since = approval.requested_at - timedelta(minutes=15)
+            until = approval.requested_at + timedelta(minutes=2)
 
         items_map: dict[str, dict[str, Any]] = {}
 

@@ -39,6 +39,7 @@ class BuildEvidenceNode:
         trading_decision = state.get("trading_decision")
         runtime_errors = state.get("runtime_errors") or []
         uncorroborated_errors = state.get("uncorroborated_runtime_errors") or []
+        order_decision_mismatch = state.get("order_decision_mismatch")
         anchor_timestamp = state.get("anchor_timestamp")
         base_config = state.get("base_config")
         resolved_commit = state.get("resolved_commit_hash")
@@ -64,6 +65,9 @@ class BuildEvidenceNode:
         consistency_warnings: list[str] = []
         evidence_limitations: list[str] = []
         has_execution_evidence = bool(order or trading_decision or runtime_errors)
+
+        if order_decision_mismatch:
+            evidence_limitations.append(order_decision_mismatch)
 
         if approval and approval.proposed_change:
             raw_changes = approval.proposed_change.get("changes", [])
@@ -159,8 +163,13 @@ class BuildEvidenceNode:
             proposal_id=approval.proposal_id if approval else (refs.proposal_id if refs else None),
             order_id=(order.uuid if order is not None else None) or (refs.order_id if refs else None),
             decision_id=(
-                (trading_decision.decision_id if trading_decision is not None else None)
-                or (refs.decision_id if refs else None)
+                trading_decision.decision_id
+                if trading_decision is not None
+                else (
+                    order.decision_id
+                    if order_decision_mismatch and order is not None
+                    else (refs.decision_id if refs else None)
+                )
             ),
             order_summary=order_summary,
             decision_summary=decision_summary,

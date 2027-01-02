@@ -98,6 +98,12 @@ class PresentExplanationNode:
                 lines.append(f"- {warning}")
             lines.append("")
 
+        if evidence.evidence_limitations:
+            lines.append("#### Evidence Limitations")
+            for limitation in evidence.evidence_limitations:
+                lines.append(f"- {limitation}")
+            lines.append("")
+
         if evidence.expected_effect:
             lines.append(f"**Expected Effect:** {evidence.expected_effect}\n")
 
