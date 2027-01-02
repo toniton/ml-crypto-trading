@@ -5,6 +5,8 @@ from typing import Any
 from src.agent.decision_investigation.models import DecisionEvidence, DecisionExplanation
 from src.agent.decision_investigation.prompts import EXPLAIN_DECISION_PROMPT
 from src.agent.decision_investigation.state import DecisionInvestigationState
+from src.agent.router.models import AgentReferences
+from src.agent.router.nodes.extract_references import ExtractReferencesNode
 from src.agent.runtime.system_context import format_machine_snapshot
 from src.core.interfaces.llm_adapter import LlmAdapter
 from src.server.i18n.language_instruction import LanguageInstructionBuilder
@@ -21,7 +23,7 @@ class ExplainDecisionNode:
 
         tool_evidence = ""
         if self._llm.__class__.__name__ != "BenchmarkScriptedLlmAdapter":
-            tool_evidence = self._gather_tool_evidence(user_prompt)
+            tool_evidence = self._gather_tool_evidence(user_prompt, state)
 
         prompt = self._build_prompt(user_prompt, evidence, tool_evidence=tool_evidence)
         try:
@@ -56,7 +58,11 @@ class ExplainDecisionNode:
         except Exception as exc:  # pylint: disable=broad-except
             return f"Decision tool {name} error: {exc}"
 
-    def _gather_tool_evidence(self, user_prompt: str) -> str:  # pylint: disable=too-many-return-statements,too-many-branches
+    def _gather_tool_evidence(  # pylint: disable=too-many-return-statements,too-many-branches
+        self,
+        user_prompt: str,
+        state: DecisionInvestigationState,
+    ) -> str:
         lowered = user_prompt.lower()
         parts: list[str] = []
 
@@ -135,6 +141,27 @@ class ExplainDecisionNode:
                 )
             return "\n\n".join(parts)
 
+        if state.get("trading_decision") is None:
+            request = state.get("request")
+            refs = (
+                (request.references if request and request.references else None)
+                or state.get("references")
+                or AgentReferences()
+            )
+            extracted = ExtractReferencesNode.extract(user_prompt)
+            decision_id = refs.decision_id or extracted.decision_id
+            order_id = refs.order_id or extracted.order_id
+            payload: dict[str, Any] = {}
+            if decision_id:
+                payload["decision_id"] = decision_id
+            elif order_id:
+                payload["order_id"] = order_id
+            if payload:
+                out = self._invoke_tool("inspect_trading_decision", payload)
+                if out:
+                    parts.append(out)
+                return "\n\n".join(parts)
+
         return ""
 
     @staticmethod
@@ -176,6 +203,50 @@ class ExplainDecisionNode:
             for r in evidence.risks:
                 lines.append(f"  - {r}")
 
+        if evidence.order_summary:
+            order = evidence.order_summary
+            lines.append("RECORDED ORDER:")
+            lines.append(
+                f"  - Order ID: {order.get('uuid')} | Exchange: {order.get('provider_name')} "
+                f"| Symbol: {order.get('ticker_symbol')} | Action: {order.get('trade_action')} "
+                f"| Order Status: {order.get('status')}"
+            )
+            lines.append(
+                f"  - Price: {order.get('price')} | Quantity: {order.get('quantity')} "
+                f"| Notional: {order.get('notional')} | Created: {order.get('created_time')} "
+                f"| Commit: {order.get('commit_hash')}"
+            )
+
+        if evidence.decision_summary:
+            dec = evidence.decision_summary
+            lines.append("RECORDED TRADING DECISION:")
+            lines.append(
+                f"  - Decision ID: {dec.get('decision_id')} | Decision Status: {dec.get('status')} "
+                f"| Rejection Reason: {dec.get('rejection_reason')} "
+                f"| Resulting Order ID: {dec.get('resulting_order_id')}"
+            )
+            lines.append(
+                f"  - Quorum: {dec.get('quorum')} | Vote Ratio: {dec.get('vote_ratio')} "
+                f"| Winning Strategy: {dec.get('winning_strategy')} "
+                f"| Calculated Qty: {dec.get('calculated_quantity')} "
+                f"| Final Qty: {dec.get('final_quantity')} "
+                f"| Min Qty: {dec.get('min_quantity')} "
+                f"| Risk Passed: {dec.get('risk_passed')}"
+            )
+
+        if evidence.runtime_errors:
+            lines.append("RECORDED EXCHANGE / RUNTIME ERRORS:")
+            for err in evidence.runtime_errors:
+                meta = err.get("metadata") or {}
+                qty = meta.get("order_quantity")
+                price = meta.get("order_price")
+                meta_suffix = f" (order_qty={qty}, order_price={price})" if qty or price else ""
+                lines.append(
+                    f"  - [{err.get('timestamp')}] {err.get('exchange') or 'UNKNOWN'} "
+                    f"http_status={err.get('http_status')} code={err.get('exchange_code')} "
+                    f"message={err.get('message')}{meta_suffix}"
+                )
+
         if evidence.triggering_events:
             lines.append("TIMELINE & TRIGGERING EVENTS:")
             for e in evidence.triggering_events:
@@ -190,10 +261,28 @@ class ExplainDecisionNode:
 
     @staticmethod
     def _build_fallback_explanation(evidence: DecisionEvidence) -> DecisionExplanation:
-        summary = (
-            f"Investigation for {evidence.asset or 'configuration'} (Base commit: {evidence.base_commit or 'HEAD'})."
-        )
+        if evidence.runtime_errors:
+            primary = evidence.runtime_errors[0]
+            err_msg = primary.get("message") or "Unknown exchange/runtime error"
+            err_code = primary.get("exchange_code")
+            code_suffix = f" (code {err_code})" if err_code is not None else ""
+            target = evidence.order_id or evidence.asset or "order"
+            summary = f"Order {target} failed with exchange/runtime error: {err_msg}{code_suffix}."
+        else:
+            summary = (
+                f"Investigation for {evidence.asset or 'configuration'} "
+                f"(Base commit: {evidence.base_commit or 'HEAD'})."
+            )
         causal_steps = []
+        if evidence.runtime_errors:
+            primary = evidence.runtime_errors[0]
+            err_msg = primary.get("message") or "Unknown error"
+            err_code = primary.get("exchange_code")
+            http_status = primary.get("http_status")
+            causal_steps.append(
+                f"1. **Exchange / Runtime Rejection**: {err_msg} "
+                f"(http_status={http_status}, code={err_code})."
+            )
         if evidence.triggering_events:
             event_count = len(evidence.triggering_events)
             causal_steps.append(
@@ -214,7 +303,12 @@ class ExplainDecisionNode:
 
         default_story = "The available evidence does not establish why this proposal was generated."
         causal_story = "\n\n".join(causal_steps) if causal_steps else default_story
-        factors = [ch.reason for ch in evidence.configuration_changes if ch.reason] or ["Configuration adjustment"]
+        if evidence.runtime_errors:
+            factors = [str(err.get("message") or "Runtime error") for err in evidence.runtime_errors]
+        else:
+            factors = [
+                ch.reason for ch in evidence.configuration_changes if ch.reason
+            ] or ["Configuration adjustment"]
         return DecisionExplanation(
             summary=summary,
             causal_story=causal_story,

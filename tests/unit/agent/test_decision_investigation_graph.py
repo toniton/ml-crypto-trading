@@ -1,13 +1,54 @@
 import asyncio
+from datetime import datetime, timezone
+from decimal import Decimal
 from unittest.mock import MagicMock
+from uuid import uuid4
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from api.interfaces.order import Order
+from api.interfaces.trade_action import OrderStatus, TradeAction
 from src.agent.actions.models import AgentActionType, AgentApprovalRequest, ApprovalStatus
 from src.agent.actions.service import AgentActionService, AgentApprovalService
 from src.agent.decision_investigation.graph import DecisionInvestigationGraph
 from src.agent.decision_investigation.models import DecisionExplanation
 from src.agent.gateway import AgentGateway
 from src.agent.router.models import AgentIntent, AgentReferences, AgentRoute
+from src.agent.runtime_debug.models import RuntimeErrorEvent
+from src.core.severity import Severity
+from src.database.repositories.providers.postgres_order_repository import (
+    PostgresOrderRepository,
+)
+from src.database.repositories.providers.postgres_runtime_incident_repository import (
+    PostgresRuntimeIncidentRepository,
+)
+from src.database.repositories.providers.postgres_trading_decision_repository import (
+    PostgresTradingDecisionRepository,
+)
+from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
+from src.database.sqlalchemy_unit_of_work import SqlAlchemyUnitOfWork
+from src.trading.decision.trading_decision import (
+    ConsensusSnapshot,
+    DecisionStatus,
+    MarketSnapshot,
+    PortfolioSnapshot,
+    RegimeSnapshot,
+    RiskEvaluation,
+    SizingSnapshot,
+    TradingDecision,
+)
 from tests.unit.agent.fakes import FakeLlmAdapter
+
+
+class _InMemoryDb:
+    def __init__(self):
+        self.engine = create_engine("sqlite:///:memory:")
+        SqlAlchemyDatabaseManager.BaseTableModel.metadata.create_all(self.engine)
+        self.session_factory = sessionmaker(bind=self.engine)
+
+    def get_unit_of_work(self):
+        return SqlAlchemyUnitOfWork(self.session_factory())
 
 
 class TestDecisionInvestigationGraph:
@@ -292,5 +333,194 @@ class TestDecisionInvestigationGraph:
         assert state["presentation"] is not None
         assert "Commit Message" in state["presentation"].blocks[0]["content"]
 
+    def test_investigates_rejected_order_with_runtime_error_and_time_bounded_timeline(self):
+        db = _InMemoryDb()
+        order_id = "c952daf7-67f0-4b35-8327-beb8c2924a19"
+        decision_id = "dec_76912c17484647bf80f666c5d0eaa42c"
+        commit_hash = "e2e628b33bf2b006b3f349867eed607215ca81955c13a48bf9a76cabe76bf4a6"
+        order_ts = datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc).timestamp()
+
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_id,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=order_ts,
+                    commit_hash=commit_hash,
+                    status=OrderStatus.REJECTED,
+                    decision_id=decision_id,
+                )
+            )
+            uow.get_repository(PostgresTradingDecisionRepository).save(
+                TradingDecision(
+                    decision_id=decision_id,
+                    timestamp=order_ts,
+                    ticker_symbol="CRO_USD",
+                    exchange="CRYPTO_DOT_COM",
+                    trade_action=TradeAction.BUY,
+                    status=DecisionStatus.EXECUTED,
+                    commit_hash=commit_hash,
+                    winning_strategy="BreakoutBuy",
+                    resulting_order_id=order_id,
+                    market_snapshot=MarketSnapshot(close_price=Decimal("0.031050")),
+                    regime_snapshot=RegimeSnapshot(
+                        regime="LOW_VOLATILITY",
+                        volatility=0.0006,
+                        trend_strength=0.0,
+                        spread=0.00032,
+                    ),
+                    consensus_snapshot=ConsensusSnapshot(
+                        action=TradeAction.BUY,
+                        votes={"BreakoutBuy": True, "RsiOversoldBuy": True, "HammerAccumulationStrategy": False},
+                        weights={"BreakoutBuy": 1.0, "RsiOversoldBuy": 1.0, "HammerAccumulationStrategy": 1.0},
+                        factor=1.0,
+                        quorum=True,
+                        quorum_margin=0.1,
+                        vote_ratio=0.667,
+                        winning_strategy="BreakoutBuy",
+                    ),
+                    sizing_snapshot=SizingSnapshot(
+                        calculated_quantity=Decimal("32"),
+                        min_quantity=Decimal("32"),
+                        final_quantity=Decimal("32"),
+                    ),
+                    portfolio_snapshot=PortfolioSnapshot(
+                        available_cash=Decimal("86.54"),
+                        total_equity=Decimal("88.53"),
+                    ),
+                    risk_evaluation=RiskEvaluation(passed=True),
+                )
+            )
+            uow.get_repository(PostgresRuntimeIncidentRepository).add_error_event(
+                RuntimeErrorEvent(
+                    id=uuid4(),
+                    timestamp=datetime(2027, 1, 1, 4, 31, 21, tzinfo=timezone.utc),
+                    severity=Severity.CRITICAL,
+                    component="trading.orders.order_manager",
+                    error_type="RuntimeError",
+                    message="BELOW_MIN_ORDER_SIZE",
+                    asset="CRO_USD",
+                    order_id=order_id,
+                    exchange="CRYPTO_DOT_COM",
+                    exchange_code=415,
+                    http_status=500,
+                    commit_hash=commit_hash,
+                    metadata={"order_quantity": "32", "order_price": "0.031050"},
+                    fingerprint="fp-cro-min",
+                )
+            )
+
+        timeline_mock = MagicMock()
+        timeline_mock.list_items.return_value = [
+            {
+                "id": "tl-stale-no-quorum",
+                "timestamp": "2027-01-01T16:31:33.001964+00:00",
+                "category": "DECISION",
+                "title": "Trading Decision: BUY CRO_USD (REJECTED)",
+                "summary": "NO_QUORUM",
+            }
+        ]
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="Order rejected by Crypto.com with BELOW_MIN_ORDER_SIZE (code 415).",
+                causal_story="Decision executed locally, then exchange rejected $0.9936 order.",
+                key_factors=["BELOW_MIN_ORDER_SIZE"],
+            )
+        ])
+
+        graph = DecisionInvestigationGraph(
+            llm=llm,
+            timeline_projector=timeline_mock,
+            db_manager=db,
+        ).build()
+
+        state = graph.invoke({
+            "user_prompt": (
+                f"Debug order {order_id} decision {decision_id} Config Commit e2e628b3 CRO / USD"
+            ),
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(
+                    asset="CRO_USD",
+                    order_id=order_id,
+                    decision_id=decision_id,
+                    commit_hash="e2e628b3",
+                ),
+            ),
+        })
+
+        evidence = state["evidence"]
+        assert evidence.order_id == order_id
+        assert evidence.decision_id == decision_id
+        assert evidence.base_commit == "e2e628b3"
+        assert len(evidence.runtime_errors) == 1
+        assert evidence.runtime_errors[0]["message"] == "BELOW_MIN_ORDER_SIZE"
+        assert evidence.runtime_errors[0]["exchange_code"] == 415
+        assert evidence.triggering_events == []
+
+        asset_calls = [
+            call.kwargs
+            for call in timeline_mock.list_items.call_args_list
+            if call.kwargs.get("entity_type") == "ASSET" and "since" in call.kwargs
+        ]
+        assert len(asset_calls) == 1
+        assert asset_calls[0]["since"] is not None
+        assert asset_calls[0]["until"] is not None
+
+        prompt_sent = llm.structured_calls[0][1]
+        assert "BELOW_MIN_ORDER_SIZE" in prompt_sent
+        assert "415" in prompt_sent
+        assert "0.9936" in prompt_sent
+        assert "Order Status: REJECTED" in prompt_sent
+        assert "Decision Status: EXECUTED" in prompt_sent
+
+        rendered = state["presentation"].blocks[0]["content"]
+        assert "e2e628b" in rendered
+        assert order_id in rendered
+        assert decision_id in rendered
+        assert "BELOW_MIN_ORDER_SIZE" in rendered
+
+    def test_rejected_order_without_runtime_errors_records_limitation(self):
+        db = _InMemoryDb()
+        order_id = "c952daf7-67f0-4b35-8327-beb8c2924a19"
+        with db.get_unit_of_work() as uow:
+            uow.get_repository(PostgresOrderRepository).upsert(
+                Order(
+                    uuid=order_id,
+                    provider_name="CRYPTO_DOT_COM",
+                    ticker_symbol="CRO_USD",
+                    price=Decimal("0.031050"),
+                    quantity="32",
+                    trade_action=TradeAction.BUY,
+                    created_time=datetime(2027, 1, 1, 4, 31, 19, tzinfo=timezone.utc).timestamp(),
+                    commit_hash="e2e628b3",
+                    status=OrderStatus.REJECTED,
+                )
+            )
+
+        llm = FakeLlmAdapter([
+            DecisionExplanation(
+                summary="Order rejected without stored runtime error.",
+                causal_story="No runtime error event recorded.",
+                key_factors=["Missing runtime error event"],
+            )
+        ])
+        graph = DecisionInvestigationGraph(llm=llm, db_manager=db).build()
+        state = graph.invoke({
+            "user_prompt": f"Why was {order_id} rejected?",
+            "request": AgentRoute(
+                intent=AgentIntent.DECISION_INVESTIGATION,
+                references=AgentReferences(order_id=order_id),
+            ),
+        })
+
+        limitations = state["evidence"].evidence_limitations
+        assert any("no matching exchange/runtime error event" in lim for lim in limitations)
+        assert not any("No persistent approval proposal record" in lim for lim in limitations)
 
 

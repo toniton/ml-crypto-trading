@@ -170,6 +170,20 @@ class PostgresRuntimeIncidentRepository(RuntimeIncidentRepository):
         rows = query.order_by(RuntimeErrorEventDao.timestamp.desc()).limit(limit).all()
         return [self._to_error_event_model(r) for r in rows]
 
+    def get_error_events_by_order_id(
+            self,
+            order_id: str,
+            limit: int = 20,
+    ) -> List[RuntimeErrorEvent]:
+        rows = (
+            self.database_session.query(RuntimeErrorEventDao)
+            .filter(RuntimeErrorEventDao.order_id == order_id)
+            .order_by(RuntimeErrorEventDao.timestamp.desc())
+            .limit(limit)
+            .all()
+        )
+        return [self._to_error_event_model(r) for r in rows]
+
     def update_diagnosis(self, incident_id: UUID, diagnosis: DebugDiagnosis, confidence: str) -> None:
         self.database_session.query(RuntimeIncidentDao).filter(
             RuntimeIncidentDao.id == str(incident_id)

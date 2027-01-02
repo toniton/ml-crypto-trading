@@ -54,6 +54,14 @@ class RuntimeIncidentRepository(BaseRepository[RuntimeIncident], metaclass=abc.A
         raise NotImplementedError()
 
     @abc.abstractmethod
+    def get_error_events_by_order_id(
+            self,
+            order_id: str,
+            limit: int = 20,
+    ) -> List[RuntimeErrorEvent]:
+        raise NotImplementedError()
+
+    @abc.abstractmethod
     def update_diagnosis(self, incident_id: UUID, diagnosis: DebugDiagnosis, confidence: str) -> None:
         raise NotImplementedError()
 

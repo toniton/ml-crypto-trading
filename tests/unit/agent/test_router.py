@@ -8,6 +8,10 @@ from src.agent.operational.models import (
 )
 from src.agent.router.graph import RouterGraph
 from src.agent.router.models import AgentGoal, AgentIntent, AgentRoute
+from src.agent.router.nodes.extract_references import (
+    ExtractReferencesNode,
+    extract_deterministic_references,
+)
 from src.agent.router.nodes.operational_status import OperationalStatusNode
 from src.agent import RouteNode
 from src.agent import UnderstandGoalNode
@@ -226,3 +230,51 @@ class TestRouterGraph:
         assert "OPERATIONAL CONTEXT" in prompt
         assert "status = paused" in prompt
         assert "order_rejection_spike" in prompt
+
+
+class TestExtractReferencesNode:
+    def test_extracts_order_decision_asset_and_labeled_commit_without_uuid_prefix(self):
+        prompt = (
+            "Can you debug the following Order:\n"
+            "BUY\n"
+            "CRO / USD\n"
+            "REJECTED\n"
+            "32 @ 0.031050\n"
+            "c952daf7-67f0-4b35-8327-beb8c2924a19\n"
+            "Order ID\n"
+            "c952daf7-67f0-4b35-8327-beb8c2924a19\n"
+            "Decision ID\n"
+            "dec_76912c17484647bf80f666c5d0eaa42c\n"
+            "Config Commit\n"
+            "e2e628b3\n"
+        )
+        refs = extract_deterministic_references(prompt)
+        assert refs == ExtractReferencesNode.extract(prompt)
+        assert refs.asset == "CRO_USD"
+        assert refs.order_id == "c952daf7-67f0-4b35-8327-beb8c2924a19"
+        assert refs.decision_id == "dec_76912c17484647bf80f666c5d0eaa42c"
+        assert refs.commit_hash == "e2e628b3"
+        assert refs.commit_hash != "c952daf7"
+        assert refs.has_decision_reference is True
+
+    def test_uuid_only_prompt_does_not_set_commit_hash(self):
+        prompt = "Why was order c952daf7-67f0-4b35-8327-beb8c2924a19 rejected?"
+        refs = ExtractReferencesNode.extract(prompt)
+        assert refs.order_id == "c952daf7-67f0-4b35-8327-beb8c2924a19"
+        assert refs.commit_hash is None
+        assert refs.has_decision_reference is True
+
+    def test_ignores_numeric_timestamps_and_prefixed_ids_as_commit_hash(self):
+        prompt = (
+            "Order timestamp 1798777879 proposal prop-abc12345 "
+            "approval appr-deadbeef decision dec_76912c17484647bf80f666c5d0eaa42c"
+        )
+        refs = ExtractReferencesNode.extract(prompt)
+        assert refs.commit_hash is None
+        assert refs.proposal_id == "prop-abc12345"
+        assert refs.approval_id == "appr-deadbeef"
+        assert refs.decision_id == "dec_76912c17484647bf80f666c5d0eaa42c"
+
+    def test_labeled_numeric_commit_and_base_still_match(self):
+        assert ExtractReferencesNode.extract("Explain commit 1234567").commit_hash == "1234567"
+        assert ExtractReferencesNode.extract("CRO_USD (Base: 235f666)").commit_hash == "235f666"

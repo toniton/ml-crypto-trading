@@ -14,8 +14,27 @@ class ResolveCommitNode:
         request = state.get("request")
         refs = (request.references if request and request.references else None) or state.get("references")
         approval = state.get("approval")
+        order = state.get("order")
+        trading_decision = state.get("trading_decision")
 
-        commit_ref = (approval.base_commit if approval and approval.base_commit else None) or (refs.commit_hash if refs else None)
+        order_commit = (
+            order.commit_hash
+            if order is not None and order.commit_hash and order.commit_hash != "HEAD"
+            else None
+        )
+        decision_commit = (
+            trading_decision.commit_hash
+            if trading_decision is not None
+            and trading_decision.commit_hash
+            and trading_decision.commit_hash != "HEAD"
+            else None
+        )
+        commit_ref = (
+            (approval.base_commit if approval and approval.base_commit else None)
+            or (refs.commit_hash if refs else None)
+            or order_commit
+            or decision_commit
+        )
         resolved_commit_hash: Optional[str] = None
         commit_message: Optional[str] = None
         commit_author: Optional[str] = None

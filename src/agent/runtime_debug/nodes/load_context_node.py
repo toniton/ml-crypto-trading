@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.agent.router.nodes.extract_references import ExtractReferencesNode
+from src.agent.runtime_debug.models import RuntimeErrorEvent, RuntimeIncident
 from src.agent.runtime_debug.state import RuntimeDebugState
 from src.agent.runtime_debug.tools import RuntimeDebugToolbox
 
@@ -30,6 +32,17 @@ class LoadContextNode:
                 )
                 error_event = matched or events[0]
 
+        if not error_event and not incident:
+            order_id = self._resolve_order_id(state)
+            if order_id:
+                events = self._toolbox.get_error_events_by_order_id(order_id, limit=1)
+                if isinstance(events, list) and events and isinstance(events[0], RuntimeErrorEvent):
+                    error_event = events[0]
+                    if error_event.incident_id:
+                        candidate_inc = self._toolbox.get_incident(str(error_event.incident_id))
+                        if isinstance(candidate_inc, RuntimeIncident):
+                            incident = candidate_inc
+
         context: dict[str, Any] = {}
         if incident:
             context["incident_id"] = str(incident.id)
@@ -56,3 +69,13 @@ class LoadContextNode:
             "context": context,
             "investigation_attempts": state.get("investigation_attempts", 0) + 1,
         }
+
+    @staticmethod
+    def _resolve_order_id(state: RuntimeDebugState) -> str | None:
+        request = state.get("request")
+        if request and request.references and request.references.order_id:
+            return request.references.order_id
+        user_prompt = state.get("user_prompt", "")
+        if not user_prompt:
+            return None
+        return ExtractReferencesNode.extract(user_prompt).order_id

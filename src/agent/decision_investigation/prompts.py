@@ -18,4 +18,10 @@ Guidelines:
 6. If the user prompt presupposes an action that was actually REJECTED or NOT FOUND in the recorded decision
    (e.g. ord-9999 not found, or dec-1801 rejected by MaxAssetConcentrationGuard), explicitly state that the record
    was not found or was rejected and never executed.
+7. Explicitly distinguish **pre-submission decision rejections** (such as `NO_QUORUM`, `RISK_REJECTED`, or
+   `HEALTH_HALT`, which return early and never create an order) from **post-submission exchange/runtime rejections**
+   (where `TradingDecision.status == EXECUTED` because local checks passed and the order was submitted, while
+   `Order.status == REJECTED` due to an exchange error such as `BELOW_MIN_ORDER_SIZE` or
+   `INSUFFICIENT_AVAILABLE_BALANCE`). Always cite the recorded exchange/runtime error code and message when present,
+   and never blame a `REJECTED` order on unrelated `NO_QUORUM` timeline events from a different time window.
 """

@@ -3,7 +3,9 @@ from uuid import uuid4
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from src.agent.router.models import AgentIntent, AgentReferences, AgentRoute
 from src.agent.runtime_debug.graph import RuntimeDebugGraph
+from src.agent.runtime_debug.nodes.load_context_node import LoadContextNode
 from src.agent.runtime_debug.models import (
     ConfidenceLevel,
     ErrorCategory,
@@ -205,3 +207,52 @@ def test_runtime_debug_service_below_min_order_size_emits_message_and_approval()
     assert changes[0]["path"] == "assets.CRO_USD.min_quantity"
     assert changes[0]["old_value"] == 10
     assert changes[0]["new_value"] == 25.0
+
+
+def test_load_context_node_resolves_error_event_by_order_id():
+    db_manager = InMemoryDatabaseManager()
+    order_id = "c952daf7-67f0-4b35-8327-beb8c2924a19"
+    incident_id = uuid4()
+    with db_manager.get_unit_of_work() as uow:
+        repo = uow.get_repository(PostgresRuntimeIncidentRepository)
+        repo.save(
+            RuntimeIncident(
+                id=incident_id,
+                fingerprint="fp-order-lookup",
+                status=IncidentStatus.DETECTED,
+                category=ErrorCategory.EXCHANGE_VALIDATION,
+                severity=Severity.CRITICAL,
+                component="trading.orders.order_manager",
+                asset="CRO_USD",
+                exchange="CRYPTO_DOT_COM",
+            )
+        )
+        repo.add_error_event(
+            RuntimeErrorEvent(
+                id=uuid4(),
+                incident_id=incident_id,
+                exchange="CRYPTO_DOT_COM",
+                exchange_code=415,
+                http_status=500,
+                message="BELOW_MIN_ORDER_SIZE",
+                asset="CRO_USD",
+                order_id=order_id,
+                fingerprint="fp-order-lookup",
+            )
+        )
+
+    toolbox = RuntimeDebugToolbox(database_manager=db_manager)
+    node = LoadContextNode(toolbox)
+    result = node({
+        "user_prompt": f"Why was order {order_id} rejected?",
+        "request": AgentRoute(
+            intent=AgentIntent.RUNTIME_DEBUG,
+            references=AgentReferences(order_id=order_id, asset="CRO_USD"),
+        ),
+    })
+
+    assert result["error_event"] is not None
+    assert result["error_event"].order_id == order_id
+    assert result["error_event"].message == "BELOW_MIN_ORDER_SIZE"
+    assert result["incident"] is not None
+    assert result["incident"].id == incident_id
