@@ -444,6 +444,38 @@ class TestAlpacaRestService(unittest.TestCase):
         assert fees.taker_fee_pct == Decimal("0.25")
         assert mock_exec.call_count == 6
 
+    @patch("src.exchange.clients.alpaca.alpaca_rest_service.RequestHelper.execute_request")
+    def test_send_request_snapshots_credentials_and_base_url_atomically(
+            self, mock_exec: MagicMock
+    ) -> None:
+        mock_exec.return_value = {"status": "ACTIVE"}
+        builder = self.service.builder().account_summary()
+        original_sign = builder.sign
+
+        def sign_with_concurrent_reload(
+                api_key: str, secret_key: str
+        ) -> AlpacaRestBuilder:
+            self.service.reload_credentials(
+                ResolvedExchangeCredentials(
+                    provider=ExchangeProvidersEnum.ALPACA.value,
+                    api_key="live-key",
+                    secret_key="live-secret",
+                    extra_config={"trading_mode": "live", "data_feed": "sip"},
+                    source="database",
+                )
+            )
+            return original_sign(api_key, secret_key)
+
+        builder.sign = sign_with_concurrent_reload  # type: ignore[method-assign]
+        self.service.execute(builder)
+        sent_req = mock_exec.call_args[0][0]
+        assert sent_req.full_url.startswith(
+            "https://paper-api.alpaca.markets/v2/account"
+        )
+        headers_lower = {k.lower(): v for k, v in sent_req.header_items()}
+        assert headers_lower["apca-api-key-id"] == "alpaca-key"
+        assert headers_lower["apca-api-secret-key"] == "alpaca-secret"
+
 
 class TestAlpacaWebSocketService(unittest.IsolatedAsyncioTestCase):
     def _build_service(self) -> AlpacaWebSocketService:

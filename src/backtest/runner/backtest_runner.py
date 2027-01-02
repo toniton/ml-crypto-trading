@@ -216,6 +216,15 @@ class BacktestRunner:
         session.complete(result)
         return result
 
+    def configured_exchange_for(self, ticker_symbol: str) -> Optional[str]:
+        """Return the configured execution venue for a ticker, excluding BACKTEST."""
+        if not self._assets:
+            return None
+        asset = self._assets.get(ticker_symbol)
+        if asset is None or asset.exchange == ExchangeProvidersEnum.BACKTEST:
+            return None
+        return asset.exchange.value
+
     def _resolve_asset(self, ticker_symbol: str) -> Asset:
         asset = self._assets.get(ticker_symbol)
         if asset is None:
@@ -239,6 +248,16 @@ class BacktestRunner:
     ) -> dict[str, BacktestDataSet]:
         datasets: dict[str, BacktestDataSet] = {}
         for asset, request in zip(assets, requests):
-            source = self._resolver.resolve(request.data_source)
-            datasets[asset.ticker_symbol] = source.load(request)
+            effective_request = request
+            if effective_request.expected_exchange is None:
+                configured_exchange = self.configured_exchange_for(
+                    effective_request.ticker_symbol
+                )
+                if configured_exchange is not None:
+                    effective_request = replace(
+                        effective_request,
+                        expected_exchange=configured_exchange,
+                    )
+            source = self._resolver.resolve(effective_request.data_source)
+            datasets[asset.ticker_symbol] = source.load(effective_request)
         return datasets

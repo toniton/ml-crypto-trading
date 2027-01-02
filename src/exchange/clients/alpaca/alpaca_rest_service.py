@@ -443,13 +443,18 @@ class AlpacaRestService(ExchangeRestService, ApplicationLoggingMixin):
                     return [item for item in value if isinstance(item, dict)]
         return []
 
+    def _select_base_url_unlocked(
+            self, api_scope: Literal["trading", "data"]
+    ) -> str:
+        if api_scope == "data":
+            return self._data_endpoint
+        if self._trading_mode == "live":
+            return self._live_endpoint
+        return self._paper_endpoint
+
     def _base_url_for(self, api_scope: Literal["trading", "data"]) -> str:
         with self._lock:
-            if api_scope == "data":
-                return self._data_endpoint
-            if self._trading_mode == "live":
-                return self._live_endpoint
-            return self._paper_endpoint
+            return self._select_base_url_unlocked(api_scope)
 
     def _send_request(self, builder: AlpacaRestBuilder) -> Any:
         endpoint = builder.get_endpoint()
@@ -457,11 +462,11 @@ class AlpacaRestService(ExchangeRestService, ApplicationLoggingMixin):
         with self._lock:
             api_key = self._api_key
             secret_key = self._secret_key
+            base_url = self._select_base_url_unlocked(endpoint.api_scope)
         if endpoint.private and (not api_key or not secret_key):
             raise ValueError("Alpaca credentials are not configured.")
         if api_key and secret_key:
             builder.sign(api_key, secret_key)
-        base_url = self._base_url_for(endpoint.api_scope)
         request = builder.build_request(base_url)
         return RequestHelper.execute_request(request)
 

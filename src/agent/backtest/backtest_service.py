@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 
@@ -17,7 +18,9 @@ from src.backtest.runner.backtest_runner import BacktestRunner
 from src.configuration.trading_config import TradingConfig
 from src.core.interfaces.database_manager import DatabaseManager
 from src.database.repositories.providers.postgres_backtest_repository import PostgresBacktestRepository
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.logging.agent_logging_mixin import AgentLoggingMixin
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityGuard
 
 
 class BacktestService(AgentLoggingMixin):
@@ -62,9 +65,24 @@ class BacktestService(AgentLoggingMixin):
         runner (which resolves the request's ``data_source``).
         """
 
+        runner = self._runner.with_config(trading_config) if trading_config is not None else self._runner
+        expected_exchange = (
+            request.expected_exchange
+            or self._resolve_expected_exchange(runner, request.ticker_symbol)
+        )
+        if (
+                request.data_source.source_type == BacktestDataSourceType.ALPACA
+                and expected_exchange is not None
+        ):
+            DatasetIntegrityGuard.validate_same_venue(
+                ExchangeProvidersEnum.ALPACA.value,
+                expected_exchange,
+            )
+        if request.expected_exchange is None and expected_exchange is not None:
+            request = replace(request, expected_exchange=expected_exchange)
+
         session = self.create(request)
         self.agent_logger.info(f"Running backtest for {request.ticker_symbol}")
-        runner = self._runner.with_config(trading_config) if trading_config is not None else self._runner
         result = runner.run_session(session)
         self._sessions[session.id] = session
         self._results[session.id] = result
@@ -149,14 +167,37 @@ class BacktestService(AgentLoggingMixin):
             end_time: datetime | None = None,
             execution: ExecutionConfiguration | None = None,
     ) -> BacktestRequest:
+        data_source = self._data_source_request_for(source_type)
+        expected_exchange = self._resolve_expected_exchange(
+            self._runner, ticker_symbol
+        )
+        if (
+                data_source.source_type == BacktestDataSourceType.ALPACA
+                and expected_exchange is not None
+        ):
+            DatasetIntegrityGuard.validate_same_venue(
+                ExchangeProvidersEnum.ALPACA.value,
+                expected_exchange,
+            )
         return BacktestRequest(
             ticker_symbol=ticker_symbol,
             start_time=start_time,
             end_time=end_time,
-            data_source=self._data_source_request_for(source_type),
+            data_source=data_source,
             initial_balance=self._initial_balance,
             execution=execution or self._execution,
+            expected_exchange=expected_exchange,
         )
+
+    @staticmethod
+    def _resolve_expected_exchange(
+            runner: BacktestRunner,
+            ticker_symbol: str,
+    ) -> str | None:
+        exchange = runner.configured_exchange_for(ticker_symbol)
+        if isinstance(exchange, str) and exchange.strip():
+            return exchange.strip().upper()
+        return None
 
     def _data_source_request_for(
             self,
@@ -170,6 +211,7 @@ class BacktestService(AgentLoggingMixin):
             )
         if source_type == BacktestDataSourceType.ALPACA:
             return BacktestDataSourceRequest(
-                source_type=BacktestDataSourceType.ALPACA
+                source_type=BacktestDataSourceType.ALPACA,
+                exchange=ExchangeProvidersEnum.ALPACA.value,
             )
         raise ValueError(f"Unsupported data source type: {source_type}")
