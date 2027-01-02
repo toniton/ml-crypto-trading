@@ -9,9 +9,11 @@ from api.interfaces.asset import Asset
 from api.interfaces.walk_forward import WalkForwardRunSpec
 from src.configuration.trading_config import TradingConfig
 from src.core.interfaces.database_manager import DatabaseManager
+from src.core.interfaces.exchange_credential_provider import ExchangeCredentialProvider
 from src.database.repositories.providers.postgres_walk_forward_repository import (
     PostgresWalkForwardRepository,
 )
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.backtest.data.backtest_data_source_resolver import (
     SimulationDataSourceResolver,
@@ -19,6 +21,7 @@ from src.backtest.data.backtest_data_source_resolver import (
 from src.recorder.market_data_store import MarketDataStore
 from src.server.services.dataset_service import DatasetService
 from src.vcs.application.service import VCSService
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityGuard
 from src.walk_forward.runner.walk_forward_runner import WalkForwardRunner
 
 
@@ -33,6 +36,7 @@ class WalkForwardApplicationService(ApplicationLoggingMixin):
             lease_duration_seconds: int = 60,
             abandoned_timeout_seconds: int = 120,
             worker_id: Optional[str] = None,
+            credential_manager: Optional[ExchangeCredentialProvider] = None,
     ) -> None:
         self._db_manager = db_manager
         self._vcs_service = vcs_service
@@ -41,6 +45,7 @@ class WalkForwardApplicationService(ApplicationLoggingMixin):
         self._resolver = SimulationDataSourceResolver(
             market_data_store=self._market_data_store,
             dataset_service=self._dataset_service,
+            credential_manager=credential_manager,
         )
         self._max_concurrent_runs = max(1, max_concurrent_runs)
         self._lease_duration_seconds = lease_duration_seconds
@@ -77,6 +82,12 @@ class WalkForwardApplicationService(ApplicationLoggingMixin):
             raise ValueError(
                 f"Asset '{spec.ticker_symbol}' not found in configuration snapshot ({resolved_commit_hash}). "
                 f"Available assets: {sorted(asset_map.keys())}"
+            )
+
+        if spec.data_source.source_type.value == "alpaca":
+            DatasetIntegrityGuard.validate_same_venue(
+                ExchangeProvidersEnum.ALPACA.value,
+                asset_map[spec.ticker_symbol].exchange.value,
             )
 
         run_id = spec.run_id or f"wf_{uuid.uuid4().hex[:12]}"

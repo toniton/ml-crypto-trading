@@ -4,3 +4,13 @@ crypto_dot_com:
 revolut_x:
   rest_endpoint: https://revx.revolut.com/api
   websocket_endpoint: wss://revx.revolut.com/api/ws/1.0
+alpaca:
+  paper_rest_endpoint: https://paper-api.alpaca.markets
+  live_rest_endpoint: https://api.alpaca.markets
+  data_rest_endpoint: https://data.alpaca.markets
+  paper_websocket_endpoint: wss://paper-api.alpaca.markets/stream
+  live_websocket_endpoint: wss://api.alpaca.markets/stream
+  data_websocket_endpoint: wss://stream.data.alpaca.markets
+  trading_mode: paper
+  data_feed: iex
+  extended_hours: false

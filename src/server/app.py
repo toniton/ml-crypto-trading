@@ -56,6 +56,9 @@ from src.metrics.collectors.runtime_metrics_collector import RuntimeMetricsColle
 from src.metrics.services.metric_service import MetricService
 from src.server.log_websocket import LogWebSocketHandler
 from src.server.response_reconstructor import ResponseReconstructor
+from api.interfaces.timeframe import Timeframe
+from src.exchange.clients.alpaca.alpaca_rest_service import AlpacaRestService
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.server.services.asset_performance_service import (
     AssetPerformanceService,
     AssetsSummaryResponse,
@@ -209,18 +212,24 @@ class ChatApp:
         configuration_service = ConfigurationService(db_manager)
         dataset_service = DatasetService()
         hook_manager = HookManager()
+        resolved_exchange_credential_manager = (
+            exchange_credential_manager
+            or ExchangeCredentialManager(db_manager=db_manager)
+        )
 
         backtest_service = BacktestApplicationService(
             db_manager=db_manager,
             vcs_service=vcs,
             market_data_store=trading_proxy.get_market_data_store(),
             dataset_service=dataset_service,
+            credential_manager=resolved_exchange_credential_manager,
         )
         walk_forward_service = WalkForwardApplicationService(
             db_manager=db_manager,
             vcs_service=vcs,
             market_data_store=trading_proxy.get_market_data_store(),
             dataset_service=dataset_service,
+            credential_manager=resolved_exchange_credential_manager,
         )
 
         metric_service = metric_service or MetricService(db_manager)
@@ -252,10 +261,6 @@ class ChatApp:
         app.state.trading_proxy = trading_proxy
         app.state.conversation_service = conversation_service
         app.state.configuration_service = configuration_service
-        resolved_exchange_credential_manager = (
-            exchange_credential_manager
-            or ExchangeCredentialManager(db_manager=db_manager)
-        )
         app.state.llm_manager = llm_manager
         app.state.exchange_credential_manager = resolved_exchange_credential_manager
         app.state.proposal_store = CachedProposalStore(conversations=conversation_service)
@@ -960,6 +965,75 @@ class ChatApp:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     error_code="DATASET_PROCESS_FAILED",
                     detail=f"Failed to process CSV dataset: {exc}",
+                    error_params={"reason": str(exc)},
+                ) from exc
+
+        @app.post("/api/v1/backtests/datasets/import/alpaca")
+        async def import_alpaca_dataset_endpoint(payload: dict, req: Request):
+            ds_srv: DatasetService = req.app.state.dataset_service
+            ticker_symbol = str(payload.get("ticker_symbol") or "").strip().upper()
+            if not ticker_symbol:
+                raise LocalizedHttpException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="DATASET_PROCESS_FAILED",
+                    detail="ticker_symbol is required.",
+                    error_params={"reason": "ticker_symbol is required."},
+                )
+            raw_tf = str(payload.get("timeframe") or "HOUR1").strip().upper()
+            try:
+                timeframe = Timeframe(raw_tf)
+            except ValueError as exc:
+                raise LocalizedHttpException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="DATASET_PROCESS_FAILED",
+                    detail=f"Unsupported timeframe '{raw_tf}'.",
+                    error_params={"reason": f"Unsupported timeframe '{raw_tf}'."},
+                ) from exc
+
+            def _parse_optional_epoch(raw_value: Optional[str]) -> Optional[float]:
+                if not raw_value:
+                    return None
+                cleaned = str(raw_value).strip()
+                if cleaned.endswith("Z"):
+                    cleaned = cleaned[:-1] + "+00:00"
+                return datetime.fromisoformat(cleaned).timestamp()
+
+            try:
+                start_epoch = _parse_optional_epoch(payload.get("start_time"))
+                end_epoch = _parse_optional_epoch(payload.get("end_time"))
+                alpaca_service = AlpacaRestService(
+                    credential_manager=req.app.state.exchange_credential_manager,
+                )
+                candles = await asyncio.to_thread(
+                    lambda: alpaca_service.execute(
+                        alpaca_service.builder().candles(
+                            ticker_symbol=ticker_symbol,
+                            timeframe=timeframe,
+                            start_time=start_epoch,
+                            end_time=end_epoch,
+                        )
+                    )
+                )
+                filename = f"alpaca_{ticker_symbol}_{timeframe.value}.csv"
+                metadata = await asyncio.to_thread(
+                    ds_srv.save_candles_as_csv,
+                    filename=filename,
+                    candles=candles,
+                    exchange=ExchangeProvidersEnum.ALPACA.value,
+                )
+                return metadata.to_dict()
+            except DatasetValidationError as exc:
+                raise LocalizedHttpException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    error_code="DATASET_VALIDATION_FAILED",
+                    detail=str(exc),
+                    error_params={"reason": str(exc)},
+                ) from exc
+            except Exception as exc:
+                raise LocalizedHttpException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code="DATASET_PROCESS_FAILED",
+                    detail=f"Failed to import Alpaca dataset: {exc}",
                     error_params={"reason": str(exc)},
                 ) from exc
 

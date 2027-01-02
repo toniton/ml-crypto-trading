@@ -635,6 +635,7 @@ class Application(ApplicationLoggingMixin):
             data_source_resolver=BacktestDataSourceResolver(
                 market_data_store=self._market_data_store,
                 dataset_service=DatasetService(),
+                credential_manager=self._exchange_credential_manager,
             ),
         )
 

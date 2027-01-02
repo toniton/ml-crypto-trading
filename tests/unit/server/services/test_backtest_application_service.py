@@ -5,15 +5,27 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 import pytest
 
+from api.interfaces.asset import Asset
+from api.interfaces.asset_schedule import AssetSchedule
 from api.interfaces.backtest_request import BacktestRequest
 from api.interfaces.backtest_run_spec import (
     BacktestConfigurationSourceType,
     BacktestConfigurationSpec,
+    BacktestDataSourceType as RunSpecDataSourceType,
+    BacktestMarketDataSpec,
     BacktestRunSpec,
 )
+from api.interfaces.timeframe import Timeframe
+from api.interfaces.walk_forward import WalkForwardRunSpec
 from src.backtest.domain.session import BacktestSession
 from src.core.interfaces.execution_status import ExecutionStatus
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.server.services.backtest_application_service import BacktestApplicationService
+from src.server.services.walk_forward_application_service import (
+    WalkForwardApplicationService,
+)
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityError
+from src.walk_forward.runner.walk_forward_runner import WalkForwardRunner
 
 
 class TestBacktestApplicationServiceLoopIndependence:  # pylint: disable=attribute-defined-outside-init
@@ -228,3 +240,93 @@ class TestBacktestApplicationServiceLoopIndependence:  # pylint: disable=attribu
         self.mock_vcs.checkout.assert_called_once_with("HEAD")
         mock_thread_cls.return_value.start.assert_called_once()
 
+    @patch.object(BacktestApplicationService, "_execute_run")
+    def test_start_backtest_run_rejects_alpaca_source_for_non_alpaca_asset(
+            self,
+            mock_exec_run,
+    ) -> None:
+        self.mock_vcs.checkout.return_value = self._valid_config()
+        spec = BacktestRunSpec(
+            ticker_symbol="BTC_USD",
+            configuration=BacktestConfigurationSpec(
+                source_type=BacktestConfigurationSourceType.VCS,
+                vcs_commit_hash="commit_hash_123",
+            ),
+            data_source=BacktestMarketDataSpec(
+                source_type=RunSpecDataSourceType.ALPACA,
+                timeframe="HOUR1",
+            ),
+        )
+
+        with pytest.raises(DatasetIntegrityError, match="Cross-venue"):
+            self.service.start_backtest_run(spec)
+        self.mock_repo.save_session.assert_not_called()
+        mock_exec_run.assert_not_called()
+
+    @patch.object(BacktestApplicationService, "_execute_run")
+    def test_start_backtest_run_allows_alpaca_source_for_alpaca_asset(
+            self,
+            _mock_exec_run,
+    ) -> None:
+        cfg = self._valid_config()
+        cfg["assets"][0]["exchange"] = "ALPACA"
+        self.mock_vcs.checkout.return_value = cfg
+        spec = BacktestRunSpec(
+            ticker_symbol="BTC_USD",
+            configuration=BacktestConfigurationSpec(
+                source_type=BacktestConfigurationSourceType.VCS,
+                vcs_commit_hash="commit_hash_123",
+            ),
+            data_source=BacktestMarketDataSpec(
+                source_type=RunSpecDataSourceType.ALPACA,
+                timeframe="HOUR1",
+            ),
+        )
+
+        session = self.service.start_backtest_run(spec)
+
+        assert session.request.expected_exchange == "ALPACA"
+
+    def test_walk_forward_rejects_alpaca_source_for_non_alpaca_asset_upfront(
+            self,
+    ) -> None:
+        self.mock_vcs.resolve_commit_hash.return_value = "commit_hash_123"
+        self.mock_vcs.checkout.return_value = self._valid_config()
+        wf_service = WalkForwardApplicationService(
+            db_manager=self.mock_db,
+            vcs_service=self.mock_vcs,
+            market_data_store=self.mock_store,
+            dataset_service=self.mock_dataset,
+        )
+        wf_spec = WalkForwardRunSpec(
+            ticker_symbol="BTC_USD",
+            data_source=BacktestMarketDataSpec(
+                source_type=RunSpecDataSourceType.ALPACA,
+                timeframe="HOUR1",
+            ),
+        )
+
+        with pytest.raises(DatasetIntegrityError, match="Cross-venue"):
+            wf_service.start_run(wf_spec)
+        self.mock_repo.save_run.assert_not_called()
+
+        resolver = MagicMock()
+        asset = Asset(
+            name="Bitcoin",
+            base_ticker_symbol="BTC",
+            quote_ticker_symbol="USD",
+            exchange=ExchangeProvidersEnum.CRYPTO_DOT_COM,
+            min_quantity=0.001,
+            quote_decimals=2,
+            quantity_decimals=4,
+            candles_timeframe=Timeframe.HOUR1,
+            schedule=AssetSchedule.EVERY_MINUTE,
+        )
+        runner = WalkForwardRunner(
+            db_manager=self.mock_db,
+            assets={"BTC_USD": asset},
+            data_source_resolver=resolver,
+        )
+        with pytest.raises(DatasetIntegrityError, match="Cross-venue"):
+            runner.run(wf_spec)
+        resolver.resolve.assert_not_called()

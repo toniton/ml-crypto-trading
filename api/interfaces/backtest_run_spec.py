@@ -17,6 +17,7 @@ class BacktestDataSourceType(str, Enum):
     CSV = "csv"
     RECORDED_MARKET_DATA = "recorded_market_data"
     MARKET_DATA = "market_data"
+    ALPACA = "alpaca"
 
 
 class BacktestConfigurationSpec(BaseModel):
@@ -28,6 +29,10 @@ class BacktestMarketDataSpec(BaseModel):
     source_type: BacktestDataSourceType = BacktestDataSourceType.RECORDED_MARKET_DATA
     dataset_id: Optional[str] = Field(default=None, description="Identifier of uploaded CSV dataset")
     path: Optional[str] = Field(default=None, description="Absolute or relative file path to CSV")
+    timeframe: Optional[str] = Field(
+        default=None,
+        description="Optional bar timeframe override for external historical sources (e.g. MIN5, HOUR1, DAY1).",
+    )
 
 
 class BacktestPeriodSpec(BaseModel):

@@ -1,5 +1,6 @@
 from contextlib import contextmanager
-from unittest.mock import MagicMock
+from decimal import Decimal
+from unittest.mock import MagicMock, patch
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -9,14 +10,30 @@ import sqlalchemy as sa
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from api.interfaces.candle import Candle
+from src.agent import AgentGateway
 from src.configuration.environment_config import AppEnvEnum, EnvironmentConfig
+from src.configuration.llm_config import (
+    LlmConfig,
+    LlmModelConfig,
+    LlmPricingConfig,
+    LlmProvider,
+)
 from src.core.interfaces.database_manager import DatabaseManager
 from src.database.dao.exchange_credential_dao import ExchangeCredentialDao
 from src.database.sqlalchemy_database_manager import SqlAlchemyDatabaseManager
 from src.database.sqlalchemy_unit_of_work import SqlAlchemyUnitOfWork
+from src.events.message_event_bus import MessageEventBus
 from src.exchange.managers.exchange_credential_manager import ExchangeCredentialManager
+from src.llm.llm_runtime_manager import LlmRuntimeManager
+from src.recorder.market_data_store import MarketDataStore
+from src.retention.manager import RetentionManager
 from src.security.credential_cipher import CredentialCipher
+from src.server.app import ChatApp
 from src.server.routes.exchange_routes import create_exchange_router
+from src.vcs.application.service import VCSService
+from tests.unit.agent.fakes import FakeLlmAdapter
+from tests.unit.api_server.helpers import make_db_manager, make_test_trading_proxy
 
 
 class _RoutesTestDbManager(DatabaseManager):
@@ -78,7 +95,12 @@ class TestExchangeRoutes:
         providers = {item["provider"]: item for item in list_resp.json()["exchanges"]}
         assert "REVOLUT_X" in providers
         assert providers["REVOLUT_X"]["auth_type"] == "ed25519"
+        assert providers["REVOLUT_X"]["market_type"] == "crypto"
         assert providers["REVOLUT_X"]["has_credentials"] is False
+        assert "ALPACA" in providers
+        assert providers["ALPACA"]["market_type"] == "tradfi"
+        assert providers["ALPACA"]["supports_trading_mode"] is True
+        assert providers["ALPACA"]["supports_data_feed"] is True
 
         save_resp = client.post(
             "/api/v1/exchanges/credentials",
@@ -205,3 +227,66 @@ class TestExchangeRoutes:
         err_resp = client.get("/api/v1/exchanges/REVOLUT_X/instruments/ETH_USD")
         assert err_resp.status_code == 500
         assert "SECRET_INTERNAL_TRACE" not in err_resp.text
+
+    def test_chat_app_wires_resolved_credential_manager_to_alpaca_paths(
+            self, tmp_path
+    ) -> None:
+        db_mgr = make_db_manager(str(tmp_path / "chat_app_cred.db"))
+        llm_config = LlmConfig.model_construct(
+            models=[
+                LlmModelConfig(
+                    id="local-test",
+                    name="Local Test",
+                    provider=LlmProvider.OLLAMA,
+                    model_name="llama3.2",
+                    default=True,
+                    pricing=LlmPricingConfig(
+                        input_cost_per_1m="0",
+                        output_cost_per_1m="0",
+                        currency="USD",
+                        pricing_version="2026-04-01",
+                    ),
+                )
+            ]
+        )
+        llm_manager = LlmRuntimeManager(llm_config=llm_config, db_manager=db_mgr)
+        vcs = VCSService(db_mgr)
+        agent = AgentGateway(FakeLlmAdapter(["ok"]), vcs=vcs)
+        app = ChatApp.create(
+            trading_proxy=make_test_trading_proxy(
+                market_data_store=MarketDataStore(db_mgr)
+            ),
+            agent=agent,
+            event_bus=MessageEventBus(),
+            db_manager=db_mgr,
+            vcs=vcs,
+            llm_manager=llm_manager,
+            retention_manager=RetentionManager(db_mgr),
+        )
+        resolved = app.state.exchange_credential_manager
+        assert resolved is not None
+        assert app.state.backtest_service._resolver._credential_manager is resolved
+        assert app.state.walk_forward_service._resolver._credential_manager is resolved
+
+        mock_alpaca = MagicMock()
+        mock_alpaca.builder.return_value.candles.return_value = "req"
+        mock_alpaca.execute.return_value = [
+            Candle(
+                open=Decimal("100"),
+                high=Decimal("102"),
+                low=Decimal("99"),
+                close=Decimal("101"),
+                start_time=1700000000.0,
+                volume=Decimal("5"),
+            )
+        ]
+        with patch(
+            "src.server.app.AlpacaRestService", return_value=mock_alpaca
+        ) as mock_cls:
+            client = TestClient(app)
+            resp = client.post(
+                "/api/v1/backtests/datasets/import/alpaca",
+                json={"ticker_symbol": "AAPL_USD", "timeframe": "HOUR1"},
+            )
+        assert resp.status_code == 200
+        mock_cls.assert_called_once_with(credential_manager=resolved)

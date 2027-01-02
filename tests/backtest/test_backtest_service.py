@@ -1,13 +1,17 @@
 from decimal import Decimal
 from unittest.mock import MagicMock, Mock
 
+import pytest
+
 from api.interfaces.backtest_request import (
     BacktestDataSourceRequest,
     BacktestDataSourceType,
+    BacktestRequest,
     ExecutionConfiguration,
 )
 from src.agent.backtest.backtest_service import BacktestService
 from src.database import NoopDatabaseManager
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityError
 
 
 def _make_service(runner=None):
@@ -118,3 +122,34 @@ class TestBacktestService:
         assert service.get("bt_db_123") is db_session
         assert service.result("bt_db_123") is db_result
         assert service.list_sessions() == [db_session]
+
+    def test_alpaca_build_request_and_run_validate_asset_venue(self) -> None:
+        crypto_runner = Mock()
+        crypto_runner.configured_exchange_for.return_value = "CRYPTO_DOT_COM"
+        crypto_service = _make_service(runner=crypto_runner)
+
+        with pytest.raises(DatasetIntegrityError, match="Cross-venue"):
+            crypto_service.build_request(
+                "BTC_USD", source_type=BacktestDataSourceType.ALPACA
+            )
+
+        raw_request = BacktestRequest(
+            ticker_symbol="BTC_USD",
+            data_source=BacktestDataSourceRequest(
+                source_type=BacktestDataSourceType.ALPACA
+            ),
+        )
+        with pytest.raises(DatasetIntegrityError, match="Cross-venue"):
+            crypto_service.run(raw_request)
+        crypto_runner.run_session.assert_not_called()
+
+        alpaca_runner = Mock()
+        alpaca_runner.configured_exchange_for.return_value = "ALPACA"
+        alpaca_service = _make_service(runner=alpaca_runner)
+
+        req = alpaca_service.build_request(
+            "AAPL_USD", source_type=BacktestDataSourceType.ALPACA
+        )
+        assert req.data_source.source_type == BacktestDataSourceType.ALPACA
+        assert req.data_source.exchange == "ALPACA"
+        assert req.expected_exchange == "ALPACA"

@@ -13,19 +13,23 @@ from api.interfaces.backtest_request import (
     ExecutionConfiguration,
 )
 from api.interfaces.backtest_run_spec import BacktestRunSpec
+from api.interfaces.timeframe import Timeframe
 from src.backtest.analysis.metrics_calculator import BacktestMetricsCalculator
 from src.backtest.data.backtest_data_source_resolver import BacktestDataSourceResolver
 from src.backtest.domain.session import BacktestSession, generate_session_id
 from src.backtest.runner.backtest_runner import BacktestRunner
 from src.configuration.trading_config import TradingConfig
 from src.core.interfaces.database_manager import DatabaseManager
+from src.core.interfaces.exchange_credential_provider import ExchangeCredentialProvider
 from src.core.interfaces.execution_status import ExecutionStatus
 from src.database.noop_database_manager import NoopDatabaseManager
 from src.database.repositories.providers.postgres_backtest_repository import PostgresBacktestRepository
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.logging.application_logging_mixin import ApplicationLoggingMixin
 from src.recorder.market_data_store import MarketDataStore
 from src.server.services.dataset_service import DatasetService
 from src.vcs.application.service import VCSService
+from src.walk_forward.data.dataset_integrity_guard import DatasetIntegrityGuard
 
 
 class BacktestApplicationService(ApplicationLoggingMixin):
@@ -39,6 +43,7 @@ class BacktestApplicationService(ApplicationLoggingMixin):
             lease_duration_seconds: int = 60,
             abandoned_timeout_seconds: int = 120,
             worker_id: Optional[str] = None,
+            credential_manager: Optional[ExchangeCredentialProvider] = None,
     ) -> None:
         self._db_manager = db_manager
         self._vcs_service = vcs_service
@@ -48,6 +53,7 @@ class BacktestApplicationService(ApplicationLoggingMixin):
         self._resolver = BacktestDataSourceResolver(
             market_data_store=self._market_data_store,
             dataset_service=self._dataset_service,
+            credential_manager=credential_manager,
         )
         self._max_concurrent_runs = max(1, max_concurrent_runs)
         self._lease_duration_seconds = lease_duration_seconds
@@ -85,15 +91,30 @@ class BacktestApplicationService(ApplicationLoggingMixin):
                 f"Available assets: {sorted(asset_map.keys())}"
             )
 
+        target_asset = asset_map[spec.ticker_symbol]
+        source_type_val = spec.data_source.source_type.value
+        if source_type_val == "alpaca":
+            DatasetIntegrityGuard.validate_same_venue(
+                ExchangeProvidersEnum.ALPACA.value,
+                target_asset.exchange.value,
+            )
+
         session_id = spec.session_id or generate_session_id()
         with self._db_manager.get_unit_of_work() as uow:
             repo = uow.get_repository(PostgresBacktestRepository)
             if repo.is_session_active(session_id) is True:
                 raise ValueError(f"Backtest session '{session_id}' is already active.")
 
-        source_type_val = spec.data_source.source_type.value
+        selected_timeframe: Optional[Timeframe] = None
         if source_type_val in ("recorded_market_data", "market_data"):
             ds_type = BacktestDataSourceType.MARKET_DATA
+        elif source_type_val == "alpaca":
+            ds_type = BacktestDataSourceType.ALPACA
+            selected_timeframe = (
+                Timeframe(spec.data_source.timeframe.strip().upper())
+                if spec.data_source.timeframe
+                else target_asset.candles_timeframe
+            )
         else:
             ds_type = BacktestDataSourceType.CSV
 
@@ -101,6 +122,7 @@ class BacktestApplicationService(ApplicationLoggingMixin):
             source_type=ds_type,
             source_id=spec.data_source.dataset_id,
             path=spec.data_source.path,
+            timeframe=selected_timeframe,
         )
 
         exec_cfg = ExecutionConfiguration(
@@ -116,6 +138,7 @@ class BacktestApplicationService(ApplicationLoggingMixin):
             data_source=ds_req,
             initial_balance=spec.initial_balance,
             execution=exec_cfg,
+            expected_exchange=target_asset.exchange.value,
         )
 
         session = BacktestSession(

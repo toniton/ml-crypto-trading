@@ -9,6 +9,9 @@ from typing import Optional
 from pydantic.dataclasses import dataclass
 
 
+from api.interfaces.timeframe import Timeframe
+
+
 @dataclass(frozen=True)
 class ExecutionConfiguration:
     latency_ms: float = 500.0
@@ -19,6 +22,7 @@ class ExecutionConfiguration:
 class BacktestDataSourceType(str, Enum):
     CSV = "csv"
     MARKET_DATA = "market_data"
+    ALPACA = "alpaca"
 
 
 class DatasetPartitionMode(str, Enum):
@@ -33,6 +37,7 @@ class BacktestDataSourceRequest:
     source_id: Optional[str] = None
     path: Optional[str] = None
     exchange: Optional[str] = None
+    timeframe: Optional[Timeframe] = None
 
 
 @dataclass(frozen=True)

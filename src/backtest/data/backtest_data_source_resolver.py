@@ -12,10 +12,13 @@ from api.interfaces.backtest_request import (
     BacktestRequest,
     DatasetPartitionMode,
 )
+from src.backtest.data.alpaca_backtest_data_source import AlpacaBacktestDataSource
 from src.backtest.data.backtest_data_set import BacktestDataSet
 from src.backtest.data.csv_backtest_data_source import CsvBacktestDataSource
 from src.backtest.data.recorded_market_data_source import RecordedMarketDataSource
 from src.core.interfaces.data_source import DataSource
+from src.core.interfaces.exchange_credential_provider import ExchangeCredentialProvider
+from src.exchange.clients.alpaca.alpaca_rest_service import AlpacaRestService
 from src.recorder.market_data_store import MarketDataStore
 from src.research.governance.oos_holdout import (
     HoldoutPartitioner,
@@ -95,11 +98,15 @@ class BacktestDataSourceResolver:
             dataset_service: DatasetService,
             max_snapshots: int = MAX_PINNED_SNAPSHOTS,
             oos_audit_registry: Optional[OosAuditRegistry] = None,
+            alpaca_rest_service: Optional[AlpacaRestService] = None,
+            credential_manager: Optional[ExchangeCredentialProvider] = None,
     ) -> None:
         self._market_data_store = market_data_store
         self._dataset_service = dataset_service
         self._max_snapshots = max(1, max_snapshots)
         self._oos_audit_registry = oos_audit_registry
+        self._alpaca_rest_service = alpaca_rest_service
+        self._credential_manager = credential_manager
         self._snapshots: OrderedDict[str, MarketDataStore] = OrderedDict()
         self._snapshot_lock = Lock()
 
@@ -165,6 +172,15 @@ class BacktestDataSourceResolver:
                     )
             return HoldoutGuardedDataSource(
                 RecordedMarketDataSource(self._market_data_store),
+                oos_audit_registry=self._oos_audit_registry,
+            )
+
+        if request.source_type == BacktestDataSourceType.ALPACA:
+            alpaca_service = self._alpaca_rest_service or AlpacaRestService(
+                credential_manager=self._credential_manager,
+            )
+            return HoldoutGuardedDataSource(
+                AlpacaBacktestDataSource(alpaca_service),
                 oos_audit_registry=self._oos_audit_registry,
             )
 

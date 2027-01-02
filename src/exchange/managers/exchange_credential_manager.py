@@ -23,6 +23,7 @@ from src.entities.exchange_credential import (
     ProviderSpec,
     ResolvedExchangeCredentials,
 )
+from src.exchange.clients.alpaca.alpaca_rest_builder import AlpacaRestBuilder
 from src.exchange.clients.ccxt.ccxt_config_helper import CCXTClientConfigHelper
 from src.exchange.clients.cryptodotcom.cryptodotcom_rest_builder import (
     CryptoDotComRestBuilder,
@@ -78,6 +79,17 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             supports_fee_overrides=True,
             default_maker_fee_pct="0.00",
             default_taker_fee_pct="0.09",
+        ),
+        ProviderSpec(
+            provider=ExchangeProvidersEnum.ALPACA.value,
+            display_name="Alpaca",
+            auth_type="hmac",
+            market_type="tradfi",
+            supports_trading_mode=True,
+            supports_data_feed=True,
+            supports_fee_overrides=True,
+            default_maker_fee_pct="0.00",
+            default_taker_fee_pct="0.00",
         ),
     )
 
@@ -231,6 +243,8 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             return self._resolve_crypto_dot_com_from_env(env_cfg)
         if provider_name == ExchangeProvidersEnum.REVOLUT_X.value:
             return self._resolve_revolut_x_from_env(env_cfg)
+        if provider_name == ExchangeProvidersEnum.ALPACA.value:
+            return self._resolve_alpaca_from_env(env_cfg)
 
         if env_cfg is None:
             return ResolvedExchangeCredentials(provider=provider_name, source="none")
@@ -280,6 +294,64 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         extra_config: dict[str, Any] = {}
         if revx_cfg.region:
             extra_config["region"] = revx_cfg.region.strip().upper()
+
+        has_any = bool(api_key or secret_key or extra_config)
+        return ResolvedExchangeCredentials(
+            provider=provider_name,
+            api_key=api_key,
+            secret_key=secret_key,
+            extra_config=extra_config,
+            source="env" if has_any else "none",
+        )
+
+    def _resolve_alpaca_from_env(
+            self, env_cfg: Optional[EnvironmentConfig]
+    ) -> ResolvedExchangeCredentials:
+        provider_name = ExchangeProvidersEnum.ALPACA.value
+        alpaca_cfg = None
+        if env_cfg is not None:
+            try:
+                alpaca_cfg = env_cfg.alpaca
+            except AttributeError:
+                alpaca_cfg = None
+
+        yaml_cfg = ExchangesConfig().alpaca
+        api_key = (
+            alpaca_cfg.api_key.strip()
+            if alpaca_cfg is not None and alpaca_cfg.api_key
+            else (yaml_cfg.api_key.strip() if yaml_cfg.api_key else None)
+        )
+        secret_obj = (
+            alpaca_cfg.secret_key
+            if alpaca_cfg is not None and alpaca_cfg.secret_key is not None
+            else yaml_cfg.secret_key
+        )
+        secret_key = (
+            secret_obj.get_secret_value().strip()
+            if secret_obj is not None
+            else None
+        ) or None
+
+        extra_config: dict[str, Any] = {}
+        if alpaca_cfg is not None:
+            if alpaca_cfg.trading_mode:
+                extra_config["trading_mode"] = alpaca_cfg.trading_mode.strip().lower()
+            if alpaca_cfg.data_feed:
+                extra_config["data_feed"] = alpaca_cfg.data_feed.strip().lower()
+            if alpaca_cfg.extended_hours is not None:
+                extra_config["extended_hours"] = bool(alpaca_cfg.extended_hours)
+
+        has_credentials = bool(api_key or secret_key)
+        if has_credentials:
+            if "trading_mode" not in extra_config and yaml_cfg.trading_mode:
+                extra_config["trading_mode"] = yaml_cfg.trading_mode.strip().lower()
+            if "data_feed" not in extra_config and yaml_cfg.data_feed:
+                extra_config["data_feed"] = yaml_cfg.data_feed.strip().lower()
+            if (
+                    "extended_hours" not in extra_config
+                    and yaml_cfg.extended_hours is not None
+            ):
+                extra_config["extended_hours"] = bool(yaml_cfg.extended_hours)
 
         has_any = bool(api_key or secret_key or extra_config)
         return ResolvedExchangeCredentials(
@@ -357,7 +429,10 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             "provider": spec.provider,
             "display_name": spec.display_name,
             "auth_type": spec.auth_type,
+            "market_type": spec.market_type,
             "supports_region": spec.supports_region,
+            "supports_trading_mode": spec.supports_trading_mode,
+            "supports_data_feed": spec.supports_data_feed,
             "supports_fee_overrides": spec.supports_fee_overrides,
             "default_maker_fee_pct": spec.default_maker_fee_pct,
             "default_taker_fee_pct": spec.default_taker_fee_pct,
@@ -447,6 +522,46 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             else:
                 sanitized["region"] = str(raw_region).strip().upper()
 
+        if spec.supports_trading_mode and "trading_mode" in extra_config:
+            raw_mode = extra_config["trading_mode"]
+            if raw_mode is None or str(raw_mode).strip() == "":
+                sanitized["trading_mode"] = None
+            else:
+                mode = str(raw_mode).strip().lower()
+                if mode not in ("paper", "live"):
+                    raise ValueError(
+                        "Invalid 'trading_mode'. Allowed values are 'paper' or 'live'."
+                    )
+                sanitized["trading_mode"] = mode
+
+        if spec.supports_trading_mode and "extended_hours" in extra_config:
+            raw_ext = extra_config["extended_hours"]
+            if raw_ext is None or raw_ext == "":
+                sanitized["extended_hours"] = None
+            elif isinstance(raw_ext, bool):
+                sanitized["extended_hours"] = raw_ext
+            elif isinstance(raw_ext, str) and raw_ext.strip().lower() in (
+                    "true",
+                    "false",
+            ):
+                sanitized["extended_hours"] = raw_ext.strip().lower() == "true"
+            else:
+                raise ValueError(
+                    "Invalid 'extended_hours'. Expected a boolean value."
+                )
+
+        if spec.supports_data_feed and "data_feed" in extra_config:
+            raw_feed = extra_config["data_feed"]
+            if raw_feed is None or str(raw_feed).strip() == "":
+                sanitized["data_feed"] = None
+            else:
+                feed = str(raw_feed).strip().lower()
+                if feed not in ("iex", "sip"):
+                    raise ValueError(
+                        "Invalid 'data_feed'. Allowed values are 'iex' or 'sip'."
+                    )
+                sanitized["data_feed"] = feed
+
         if spec.supports_fee_overrides:
             for field_name in ("maker_fee_pct", "taker_fee_pct"):
                 if field_name not in extra_config:
@@ -529,11 +644,18 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             }
 
         started = time.perf_counter()
+        message = f"Successfully authenticated with {spec.display_name}."
         try:
             if spec.provider == ExchangeProvidersEnum.CRYPTO_DOT_COM.value:
                 self._test_crypto_dot_com_connection(resolved)
             elif spec.provider == ExchangeProvidersEnum.REVOLUT_X.value:
                 self._test_revolut_x_connection(resolved)
+            elif spec.provider == ExchangeProvidersEnum.ALPACA.value:
+                mode_label = self._test_alpaca_connection(resolved)
+                message = (
+                    f"Successfully authenticated with {spec.display_name} "
+                    f"({mode_label} mode)."
+                )
             else:
                 self._test_ccxt_connection(spec.provider, resolved)
             latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
@@ -541,7 +663,7 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                 "provider": spec.provider,
                 "status": "connected",
                 "latency_ms": latency_ms,
-                "message": f"Successfully authenticated with {spec.display_name}.",
+                "message": message,
             }
         except Exception as exc:  # pylint: disable=broad-except
             latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
@@ -641,6 +763,35 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             clean_base,
         )
         RequestHelper.execute_request(builder.build_request(clean_base))
+
+    @staticmethod
+    def _test_alpaca_connection(
+            resolved: ResolvedExchangeCredentials,
+    ) -> str:
+        alpaca_cfg = ExchangesConfig().alpaca
+        raw_mode = str(
+            (resolved.extra_config or {}).get("trading_mode")
+            or alpaca_cfg.trading_mode
+            or "paper"
+        ).strip().lower()
+        mode = "live" if raw_mode == "live" else "paper"
+        base_url = (
+            alpaca_cfg.live_rest_endpoint
+            if mode == "live"
+            else alpaca_cfg.paper_rest_endpoint
+        )
+        builder = AlpacaRestBuilder().account_summary().sign(
+            resolved.api_key or "",
+            resolved.secret_key or "",
+        )
+        payload = RequestHelper.execute_request(builder.build_request(base_url))
+        if isinstance(payload, dict):
+            account_status = str(payload.get("status") or "").upper()
+            if account_status and account_status != "ACTIVE":
+                raise RuntimeError(
+                    f"Alpaca account status is '{account_status}' (expected ACTIVE)."
+                )
+        return mode.capitalize()
 
     @classmethod
     def _test_ccxt_connection(
