@@ -17,12 +17,14 @@ class OrderValidationPlaybook:
         "BYBIT": {10001, 170131, 170132, 170137},
         "KRAKEN": {"EOrder:Order minimum not met", "EOrder:Invalid price"},
         "OKX": {51000, 51001, 51006},
+        "INTERACTIVE_BROKERS": {110, 388, 399, 434},
     }
 
     EXCLUDED_BALANCE_CODES: ClassVar[dict[str, set[int | str]]] = {
         "CRYPTO_DOT_COM": {306, 308},
         "BINANCE": {-2010},
         "COINBASE": {"INSUFFICIENT_FUNDS"},
+        "INTERACTIVE_BROKERS": {201, 203},
     }
 
     EXCLUDED_BALANCE_KEYWORDS: ClassVar[set[str]] = {

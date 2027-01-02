@@ -27,7 +27,8 @@ class ProviderSpec:
 
     provider: str
     display_name: str
-    auth_type: Literal["hmac", "ed25519"]
+    auth_type: Literal["hmac", "ed25519", "gateway"]
+    market_type: Literal["crypto", "tradfi"] = "crypto"
     supports_region: bool = False
     supports_fee_overrides: bool = False
     default_maker_fee_pct: Optional[str] = None

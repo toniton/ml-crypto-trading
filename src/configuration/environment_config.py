@@ -38,6 +38,22 @@ class RevolutXCredentials(ExchangeCredentials):
         return None
 
 
+class IBKRCredentials(BaseModel):
+    """Connection settings for Interactive Brokers TWS / IB Gateway API."""
+
+    host: Optional[str] = None
+    port: Optional[int] = None
+    client_id: Optional[int] = None
+    account_id: Optional[str] = None
+    trading_mode: Optional[str] = None
+    market_data_type: Optional[int] = None
+    use_settled_cash: Optional[bool] = None
+    readonly: Optional[bool] = None
+    managed_sidecar: Optional[bool] = None
+
+    model_config = SettingsConfigDict(extra='ignore')
+
+
 class CCXTProviderSettings(BaseModel):
     binance: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
     kraken: ExchangeCredentials = Field(default_factory=ExchangeCredentials)
@@ -67,6 +83,7 @@ class EnvironmentConfig(BaseSettings):
     database_connection_host: str = Field()
     crypto_dot_com: Optional[ExchangeCredentials] = None
     revolut_x: Optional[RevolutXCredentials] = None
+    interactive_brokers: Optional[IBKRCredentials] = None
     credential_encryption_key: Optional[SecretStr] = None
     postgres_user: Optional[str] = None
     postgres_database: Optional[str] = None

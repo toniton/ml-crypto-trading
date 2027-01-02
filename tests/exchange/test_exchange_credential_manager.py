@@ -401,3 +401,53 @@ class TestExchangeCredentialManager:
 
         with pytest.raises(ValueError):
             offline_manager.validate_instrument("REVOLUT_X", "   ")
+
+    def test_ibkr_gateway_config_save_env_and_test_connection(self) -> None:
+        db = _SqliteDbManager()
+        env_cfg = self._build_env_config()
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=env_cfg,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+
+        # Without env or DB config, IBKR must NOT falsely report configured from YAML defaults
+        resolved_empty = manager.resolve_credentials(
+            ExchangeProvidersEnum.INTERACTIVE_BROKERS
+        )
+        assert resolved_empty.source == "none"
+
+        saved = manager.save_credential(
+            provider="INTERACTIVE_BROKERS",
+            extra_config={
+                "host": "127.0.0.1",
+                "port": 4002,
+                "client_id": 5,
+                "market_data_type": 3,
+                "use_settled_cash": True,
+                "managed_sidecar": True,
+            },
+        )
+        assert saved["auth_type"] == "gateway"
+        assert saved["market_type"] == "tradfi"
+        assert saved["has_credentials"] is True
+        assert saved["extra_config"]["trading_mode"] == "paper"
+        assert saved["extra_config"]["managed_sidecar"] is True
+
+        with pytest.raises(ValueError, match="port"):
+            manager.save_credential(
+                provider="INTERACTIVE_BROKERS",
+                extra_config={"host": "127.0.0.1", "port": 70000},
+            )
+
+        fake_ib = MagicMock()
+        fake_ib.isConnected.return_value = True
+        fake_ib.client.serverVersion.return_value = 178
+        fake_ib.managedAccounts.return_value = ["DU123456"]
+        with patch("ib_async.IB", return_value=fake_ib):
+            res = manager.test_connection("INTERACTIVE_BROKERS")
+        assert res["status"] == "connected"
+        assert "v178" in res["message"]
+        assert "DU123456" in res["message"]
+        fake_ib.disconnect.assert_called_once()
+
