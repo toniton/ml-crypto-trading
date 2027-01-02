@@ -331,18 +331,10 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
             self._handle_trading_frame(raw_message)
         raise RuntimeError("Alpaca trading WS stopped before authorization completed")
 
-    async def _authenticate_data_socket(
-            self, websocket: Any, api_key: str, secret_key: str
+    async def _wait_for_data_ws_status(
+            self, websocket: Any, expected_msg: str
     ) -> None:
-        await websocket.send(
-            json.dumps(
-                {
-                    "action": "auth",
-                    "key": api_key,
-                    "secret": secret_key,
-                }
-            )
-        )
+        phase = "auth" if expected_msg == "authenticated" else "connect"
         while self._is_running:
             raw_message = await asyncio.wait_for(
                 websocket.recv(), timeout=self.WS_AUTH_TIMEOUT_SEC
@@ -354,21 +346,39 @@ class AlpacaWebSocketService(ExchangeWebSocketService, ApplicationLoggingMixin):
                     continue
                 msg_type = item.get("T")
                 if msg_type == "success":
-                    if str(item.get("msg") or "").lower() == "authenticated":
+                    if str(item.get("msg") or "").lower() == expected_msg:
                         return
                     continue
                 if msg_type == "error":
-                    err_code = str(item.get("code") or "auth_error")
+                    err_code = str(item.get("code") or f"{phase}_error")
                     self.app_logger.warning(
-                        "Alpaca data WS auth error [%s]: %s",
+                        "Alpaca data WS %s error [%s]: %s",
+                        phase,
                         err_code,
                         item.get("msg"),
                     )
                     self._notify_error("data_ws", err_code)
                     raise RuntimeError(
-                        f"Alpaca data WS auth error: {item.get('msg')}"
+                        f"Alpaca data WS {phase} error: {item.get('msg')}"
                     )
-        raise RuntimeError("Alpaca data WS stopped before authentication completed")
+        raise RuntimeError(
+            f"Alpaca data WS stopped before {expected_msg} handshake completed"
+        )
+
+    async def _authenticate_data_socket(
+            self, websocket: Any, api_key: str, secret_key: str
+    ) -> None:
+        await self._wait_for_data_ws_status(websocket, "connected")
+        await websocket.send(
+            json.dumps(
+                {
+                    "action": "auth",
+                    "key": api_key,
+                    "secret": secret_key,
+                }
+            )
+        )
+        await self._wait_for_data_ws_status(websocket, "authenticated")
 
     async def _run_trading_ws_loop(self) -> None:
         attempt = 0

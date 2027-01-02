@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import sessionmaker
 
 from src.configuration.environment_config import (
+    AlpacaCredentials,
     AppEnvEnum,
     EnvironmentConfig,
     RevolutXCredentials,
@@ -414,6 +415,9 @@ class TestExchangeCredentialManager:
         assert statuses["ALPACA"]["market_type"] == "tradfi"
         assert statuses["ALPACA"]["supports_trading_mode"] is True
         assert statuses["ALPACA"]["supports_data_feed"] is True
+        assert statuses["ALPACA"]["has_credentials"] is False
+        assert statuses["ALPACA"]["credential_source"] == "none"
+        assert statuses["ALPACA"]["extra_config"] == {}
         assert statuses["CRYPTO_DOT_COM"]["market_type"] == "crypto"
 
         with pytest.raises(ValueError, match="trading_mode"):
@@ -465,3 +469,29 @@ class TestExchangeCredentialManager:
             blocked = manager.test_connection("ALPACA")
             assert blocked["status"] == "error"
             assert "ACCOUNT_BLOCKED" in blocked["message"]
+
+    def test_alpaca_env_credentials_report_env_source_and_options(self) -> None:
+        db = _SqliteDbManager()
+        env_cfg = EnvironmentConfig(
+            app_env=AppEnvEnum.STAGING,
+            database_connection_host="localhost",
+            alpaca=AlpacaCredentials(
+                api_key="env-alp-key",
+                secret_key=SecretStr("env-alp-secret"),
+                trading_mode="paper",
+                data_feed="iex",
+            ),
+        )
+        manager = ExchangeCredentialManager(
+            db_manager=db,
+            environment_config=env_cfg,
+            cipher=CredentialCipher("test-encryption-key"),
+        )
+        resolved = manager.resolve_credentials(ExchangeProvidersEnum.ALPACA)
+        assert resolved.source == "env"
+        assert resolved.api_key == "env-alp-key"
+        assert resolved.extra_config == {
+            "trading_mode": "paper",
+            "data_feed": "iex",
+            "extended_hours": False,
+        }

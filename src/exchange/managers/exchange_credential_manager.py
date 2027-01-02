@@ -333,27 +333,25 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         ) or None
 
         extra_config: dict[str, Any] = {}
-        raw_mode = (
-            alpaca_cfg.trading_mode
-            if alpaca_cfg is not None and alpaca_cfg.trading_mode
-            else yaml_cfg.trading_mode
-        )
-        if raw_mode:
-            extra_config["trading_mode"] = raw_mode.strip().lower()
-        raw_feed = (
-            alpaca_cfg.data_feed
-            if alpaca_cfg is not None and alpaca_cfg.data_feed
-            else yaml_cfg.data_feed
-        )
-        if raw_feed:
-            extra_config["data_feed"] = raw_feed.strip().lower()
-        raw_ext = (
-            alpaca_cfg.extended_hours
-            if alpaca_cfg is not None and alpaca_cfg.extended_hours is not None
-            else yaml_cfg.extended_hours
-        )
-        if raw_ext is not None:
-            extra_config["extended_hours"] = bool(raw_ext)
+        if alpaca_cfg is not None:
+            if alpaca_cfg.trading_mode:
+                extra_config["trading_mode"] = alpaca_cfg.trading_mode.strip().lower()
+            if alpaca_cfg.data_feed:
+                extra_config["data_feed"] = alpaca_cfg.data_feed.strip().lower()
+            if alpaca_cfg.extended_hours is not None:
+                extra_config["extended_hours"] = bool(alpaca_cfg.extended_hours)
+
+        has_credentials = bool(api_key or secret_key)
+        if has_credentials:
+            if "trading_mode" not in extra_config and yaml_cfg.trading_mode:
+                extra_config["trading_mode"] = yaml_cfg.trading_mode.strip().lower()
+            if "data_feed" not in extra_config and yaml_cfg.data_feed:
+                extra_config["data_feed"] = yaml_cfg.data_feed.strip().lower()
+            if (
+                    "extended_hours" not in extra_config
+                    and yaml_cfg.extended_hours is not None
+            ):
+                extra_config["extended_hours"] = bool(yaml_cfg.extended_hours)
 
         has_any = bool(api_key or secret_key or extra_config)
         return ResolvedExchangeCredentials(

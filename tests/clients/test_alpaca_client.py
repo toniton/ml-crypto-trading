@@ -50,6 +50,9 @@ class TestAlpacaSymbolAndTimeframe(unittest.TestCase):
         assert AlpacaSymbol.to_api_symbol("AAPL_USD", "us_equity") == "AAPL"
         assert AlpacaSymbol.to_api_symbol("BTC_USD", "crypto") == "BTC/USD"
         assert AlpacaSymbol.position_symbol_to_base("BTCUSD", "crypto") == "BTC"
+        assert AlpacaSymbol.position_symbol_to_base("BONKUSD", "crypto") == "BONK"
+        assert AlpacaSymbol.position_symbol_to_base("BONKUSDT", "crypto") == "BONK"
+        assert AlpacaSymbol.position_symbol_to_base("BONK/USD", "crypto") == "BONK"
         assert AlpacaSymbol.position_symbol_to_base("AAPL", "us_equity") == "AAPL"
 
 
@@ -111,6 +114,12 @@ class TestAlpacaMappers(unittest.TestCase):
                     "qty": "0.25",
                 },
                 {
+                    "symbol": "BONKUSD",
+                    "asset_class": "crypto",
+                    "side": "long",
+                    "qty": "1000",
+                },
+                {
                     "symbol": "TSLA",
                     "asset_class": "us_equity",
                     "side": "short",
@@ -124,6 +133,7 @@ class TestAlpacaMappers(unittest.TestCase):
             "USD": Decimal("12500.50"),
             "AAPL": Decimal("8"),
             "BTC": Decimal("0.25"),
+            "BONK": Decimal("1000"),
         }
 
     def test_order_and_instrument_metadata_mappers(self) -> None:
@@ -611,32 +621,54 @@ class TestAlpacaWebSocketService(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await service._authenticate_trading_socket(ws_fail, "k", "bad")
 
-    async def test_data_ws_waits_for_authenticated_before_subscribe(self) -> None:
+    async def test_data_ws_waits_for_connected_then_authenticated(self) -> None:
         service = self._build_service()
         service._is_running = True
 
-        sent_frames: list[dict[str, object]] = []
-        ws_ok = MagicMock()
-
-        async def ok_send(raw: str) -> None:
-            sent_frames.append(json.loads(raw))
-
-        ws_ok.send = AsyncMock(side_effect=ok_send)
-        ws_ok.recv = AsyncMock(
-            side_effect=[
+        events: list[tuple[str, object]] = []
+        recv_frames = iter(
+            [
                 json.dumps([{"T": "success", "msg": "connected"}]),
                 json.dumps([{"T": "success", "msg": "authenticated"}]),
             ]
         )
+        ws_ok = MagicMock()
+
+        async def ok_recv() -> str:
+            frame = next(recv_frames)
+            events.append(("recv", json.loads(frame)))
+            return frame
+
+        async def ok_send(raw: str) -> None:
+            events.append(("send", json.loads(raw)))
+
+        ws_ok.recv = AsyncMock(side_effect=ok_recv)
+        ws_ok.send = AsyncMock(side_effect=ok_send)
         await service._authenticate_data_socket(ws_ok, "k", "s")
-        assert sent_frames == [{"action": "auth", "key": "k", "secret": "s"}]
+        assert events == [
+            ("recv", [{"T": "success", "msg": "connected"}]),
+            ("send", {"action": "auth", "key": "k", "secret": "s"}),
+            ("recv", [{"T": "success", "msg": "authenticated"}]),
+        ]
+
+        ws_conn_err = MagicMock()
+        ws_conn_err.send = AsyncMock()
+        ws_conn_err.recv = AsyncMock(
+            return_value=json.dumps(
+                [{"T": "error", "code": 406, "msg": "connection limit exceeded"}]
+            )
+        )
+        with self.assertRaises(RuntimeError):
+            await service._authenticate_data_socket(ws_conn_err, "k", "s")
+        ws_conn_err.send.assert_not_awaited()
 
         ws_fail = MagicMock()
         ws_fail.send = AsyncMock()
         ws_fail.recv = AsyncMock(
-            return_value=json.dumps(
-                [{"T": "error", "code": 402, "msg": "auth failed"}]
-            )
+            side_effect=[
+                json.dumps([{"T": "success", "msg": "connected"}]),
+                json.dumps([{"T": "error", "code": 402, "msg": "auth failed"}]),
+            ]
         )
         with self.assertRaises(RuntimeError):
             await service._authenticate_data_socket(ws_fail, "k", "bad")

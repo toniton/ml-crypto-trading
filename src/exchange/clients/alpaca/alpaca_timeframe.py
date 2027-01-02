@@ -131,5 +131,13 @@ class AlpacaSymbol:
         cleaned = symbol.strip().upper()
         if asset_class == "us_equity":
             return cleaned.split("/", maxsplit=1)[0].split("_", maxsplit=1)[0]
+        if asset_class == "crypto":
+            for sep in ("/", "_", "-"):
+                if sep in cleaned:
+                    return cleaned.split(sep, maxsplit=1)[0]
+            for quote in cls.KNOWN_QUOTES:
+                if cleaned.endswith(quote) and len(cleaned) > len(quote):
+                    return cleaned[: -len(quote)]
+            return cleaned
         base, _ = cls.split_canonical(cleaned)
         return base

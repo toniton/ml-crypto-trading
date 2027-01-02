@@ -212,20 +212,24 @@ class ChatApp:
         configuration_service = ConfigurationService(db_manager)
         dataset_service = DatasetService()
         hook_manager = HookManager()
+        resolved_exchange_credential_manager = (
+            exchange_credential_manager
+            or ExchangeCredentialManager(db_manager=db_manager)
+        )
 
         backtest_service = BacktestApplicationService(
             db_manager=db_manager,
             vcs_service=vcs,
             market_data_store=trading_proxy.get_market_data_store(),
             dataset_service=dataset_service,
-            credential_manager=exchange_credential_manager,
+            credential_manager=resolved_exchange_credential_manager,
         )
         walk_forward_service = WalkForwardApplicationService(
             db_manager=db_manager,
             vcs_service=vcs,
             market_data_store=trading_proxy.get_market_data_store(),
             dataset_service=dataset_service,
-            credential_manager=exchange_credential_manager,
+            credential_manager=resolved_exchange_credential_manager,
         )
 
         metric_service = metric_service or MetricService(db_manager)
@@ -257,10 +261,6 @@ class ChatApp:
         app.state.trading_proxy = trading_proxy
         app.state.conversation_service = conversation_service
         app.state.configuration_service = configuration_service
-        resolved_exchange_credential_manager = (
-            exchange_credential_manager
-            or ExchangeCredentialManager(db_manager=db_manager)
-        )
         app.state.llm_manager = llm_manager
         app.state.exchange_credential_manager = resolved_exchange_credential_manager
         app.state.proposal_store = CachedProposalStore(conversations=conversation_service)
@@ -1002,7 +1002,7 @@ class ChatApp:
                 start_epoch = _parse_optional_epoch(payload.get("start_time"))
                 end_epoch = _parse_optional_epoch(payload.get("end_time"))
                 alpaca_service = AlpacaRestService(
-                    credential_manager=exchange_credential_manager,
+                    credential_manager=req.app.state.exchange_credential_manager,
                 )
                 candles = await asyncio.to_thread(
                     lambda: alpaca_service.execute(
