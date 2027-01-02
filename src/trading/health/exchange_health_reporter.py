@@ -17,6 +17,7 @@ from src.events.runtime_events import RuntimeErrorCapturedEvent
 from src.trading.health.enums import TradingHealthCondition
 from src.trading.health.health_monitor import HealthMonitor
 from src.trading.health.models import HealthObservation, HealthScope
+from src.exchange.clients.ibkr.ibkr_session import IBKRExchangeError
 from src.trading.helpers.request_helper import ExchangeRequestError
 
 
@@ -25,7 +26,7 @@ class ExchangeHealthReporter(ExchangeHealthReporterInterface):
 
     DEFAULT_INCIDENT_COOLDOWN_SECONDS = 60.0
     AUTH_HTTP_STATUSES: frozenset[int] = frozenset({401, 403})
-    AUTH_EXCHANGE_CODES: frozenset[int] = frozenset({40101, 40102, 40103})
+    AUTH_EXCHANGE_CODES: frozenset[int] = frozenset({40101, 40102, 40103, 1100})
 
     def __init__(
             self,
@@ -219,6 +220,10 @@ class ExchangeHealthReporter(ExchangeHealthReporterInterface):
 
         current: Optional[BaseException] = exc
         while current is not None:
+            if isinstance(current, IBKRExchangeError):
+                exchange_code = current.code
+                detail_message = current.message
+                break
             if isinstance(current, ExchangeRequestError):
                 http_status = current.http_status
                 if isinstance(current.response_body, dict):

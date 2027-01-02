@@ -16,6 +16,7 @@ class InsufficientBalancePlaybook:
         "BINANCE": {-2010},
         "COINBASE": {"INSUFFICIENT_FUNDS"},
         "KRAKEN": {"EOrder:Insufficient funds"},
+        "INTERACTIVE_BROKERS": {201, 203},
     }
 
     BALANCE_KEYWORDS: ClassVar[set[str]] = {
@@ -25,6 +26,9 @@ class InsufficientBalancePlaybook:
         "insufficient balance",
         "insufficient_funds",
         "insufficient funds",
+        "insufficient buying power",
+        "cash needed for this order",
+        "pattern day trader",
     }
 
     def matches(self, event: RuntimeErrorEvent) -> bool:

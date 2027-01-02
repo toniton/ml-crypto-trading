@@ -7,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict, YamlConfigSettin
 from src.configuration.helpers.yaml_config_settings_source import CustomYamlConfigSettingsSource
 from src.configuration.providers.alpaca_config import AlpacaConfig
 from src.configuration.providers.cryptodotcom_config import CryptoDotComConfig
+from src.configuration.providers.ibkr_config import IBKRConfig
 from src.configuration.providers.revolutx_config import RevolutXConfig
 
 
@@ -19,6 +20,7 @@ class ExchangesConfig(BaseSettings):
         websocket_endpoint="wss://revx.revolut.com/api/ws/1.0",
     )
     alpaca: AlpacaConfig = AlpacaConfig()
+    interactive_brokers: IBKRConfig = IBKRConfig()
 
     _yaml_file: Optional[str | tuple[str, str]] = "src/configuration/exchanges.yaml"
     model_config = SettingsConfigDict(

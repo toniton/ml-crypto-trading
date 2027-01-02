@@ -12,6 +12,10 @@ if [[ -z "${CREDENTIAL_ENCRYPTION_KEY_STRIPPED}" && "${ALLOW_UNENCRYPTED_CREDENT
   exit 1
 fi
 
+if [[ -n "${INTERACTIVE_BROKERS__HOST:-}" ]]; then
+  echo "[cloud-entrypoint] IBKR gateway configured: host=${INTERACTIVE_BROKERS__HOST} port=${INTERACTIVE_BROKERS__PORT:-4002} mode=${INTERACTIVE_BROKERS__TRADING_MODE:-paper} managed_sidecar=${INTERACTIVE_BROKERS__MANAGED_SIDECAR:-false}"
+fi
+
 if [[ "${SKIP_MIGRATIONS:-false}" != "true" ]]; then
   echo "[cloud-entrypoint] Applying database migrations..."
   alembic upgrade head

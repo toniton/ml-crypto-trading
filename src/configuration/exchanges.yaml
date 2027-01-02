@@ -14,3 +14,10 @@ alpaca:
   trading_mode: paper
   data_feed: iex
   extended_hours: false
+interactive_brokers:
+  host: 127.0.0.1
+  port: 4002
+  client_id: 1
+  trading_mode: paper
+  market_data_type: 3
+  managed_sidecar: false

@@ -1,0 +1,76 @@
+assets:
+  - name: "Apple Inc. (IBKR)"
+    base_ticker_symbol: "AAPL"
+    quote_ticker_symbol: "USD"
+    exchange: "INTERACTIVE_BROKERS"
+    min_quantity: 1
+    quote_decimals: 2
+    quantity_decimals: 0
+    candles_timeframe: "MIN5"
+    schedule: 1
+    enabled: true
+    instrument_config:
+      sec_type: "STK"
+      routing_exchange: "SMART"
+      primary_exchange: "NASDAQ"
+      allow_extended_hours: false
+      order_tif: "DAY"
+      allow_fractional: false
+    market_hours:
+      timezone: "America/New_York"
+      windows:
+        - days: [0, 1, 2, 3, 4]
+          start_time: "09:30:00"
+          end_time: "16:00:00"
+    strategies:
+      - name: "RsiOversoldBuy"
+        type: "DYNAMIC"
+        action: "BUY"
+        expression: "rsi(14) < 30"
+      - name: "RsiOverboughtSell"
+        type: "DYNAMIC"
+        action: "SELL"
+        expression: "rsi(14) > 70"
+    consensus:
+      buy: 1.0
+      sell: 1.0
+
+  - name: "EUR/USD Spot FX (IBKR)"
+    base_ticker_symbol: "EUR"
+    quote_ticker_symbol: "USD"
+    exchange: "INTERACTIVE_BROKERS"
+    min_quantity: 1000
+    quote_decimals: 5
+    quantity_decimals: 0
+    candles_timeframe: "MIN15"
+    schedule: 1
+    enabled: false
+    instrument_config:
+      sec_type: "CASH"
+      routing_exchange: "IDEALPRO"
+      allow_extended_hours: true
+      order_tif: "DAY"
+      allow_fractional: false
+    market_hours:
+      timezone: "America/New_York"
+      windows:
+        - days: [6, 0, 1, 2, 3]
+          start_time: "17:00:00"
+          end_time: "12:00:00"
+        - days: [0, 1, 2, 3, 4]
+          start_time: "11:00:00"
+          end_time: "17:00:00"
+    strategies:
+      - name: "TrendFollowingBuy"
+        type: "DYNAMIC"
+        action: "BUY"
+        expression: "close > ema(20)"
+      - name: "TrendExitSell"
+        type: "DYNAMIC"
+        action: "SELL"
+        expression: "close < ema(20)"
+    consensus:
+      buy: 1.0
+      sell: 1.0
+
+dynamic_quantity: "max(min_qty, (equity * 0.02) / close)"

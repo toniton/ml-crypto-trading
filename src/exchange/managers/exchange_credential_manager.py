@@ -28,6 +28,11 @@ from src.exchange.clients.ccxt.ccxt_config_helper import CCXTClientConfigHelper
 from src.exchange.clients.cryptodotcom.cryptodotcom_rest_builder import (
     CryptoDotComRestBuilder,
 )
+from src.exchange.clients.ibkr.ibkr_session import (
+    IBKRConnectionSettings,
+    IBKRSessionManager,
+    IBKRSessionRegistry,
+)
 from src.exchange.clients.revolutx.revolutx_rest_builder import RevolutXRestBuilder
 from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 from src.exchange.managers.rest_manager import RestManager
@@ -90,6 +95,15 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             supports_fee_overrides=True,
             default_maker_fee_pct="0.00",
             default_taker_fee_pct="0.00",
+        ),
+        ProviderSpec(
+            provider=ExchangeProvidersEnum.INTERACTIVE_BROKERS.value,
+            display_name="Interactive Brokers",
+            auth_type="gateway",
+            market_type="tradfi",
+            supports_fee_overrides=True,
+            default_maker_fee_pct="0.00",
+            default_taker_fee_pct="0.05",
         ),
     )
 
@@ -245,6 +259,8 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             return self._resolve_revolut_x_from_env(env_cfg)
         if provider_name == ExchangeProvidersEnum.ALPACA.value:
             return self._resolve_alpaca_from_env(env_cfg)
+        if provider_name == ExchangeProvidersEnum.INTERACTIVE_BROKERS.value:
+            return self._resolve_interactive_brokers_from_env(env_cfg)
 
         if env_cfg is None:
             return ResolvedExchangeCredentials(provider=provider_name, source="none")
@@ -362,6 +378,42 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             source="env" if has_any else "none",
         )
 
+    def _resolve_interactive_brokers_from_env(
+            self, env_cfg: Optional[EnvironmentConfig]
+    ) -> ResolvedExchangeCredentials:
+        provider_name = ExchangeProvidersEnum.INTERACTIVE_BROKERS.value
+        if env_cfg is None or env_cfg.interactive_brokers is None:
+            return ResolvedExchangeCredentials(provider=provider_name, source="none")
+
+        ibkr_cfg = env_cfg.interactive_brokers
+        extra_config: dict[str, Any] = {}
+        raw_values = ibkr_cfg.model_dump()
+        for key in (
+            "host",
+            "port",
+            "client_id",
+            "account_id",
+            "trading_mode",
+            "market_data_type",
+            "use_settled_cash",
+            "readonly",
+            "managed_sidecar",
+        ):
+            value = raw_values.get(key)
+            if value is not None:
+                extra_config[key] = value
+
+        has_target = bool(extra_config.get("host") and extra_config.get("port"))
+        if has_target and "trading_mode" not in extra_config:
+            extra_config["trading_mode"] = IBKRConnectionSettings.infer_trading_mode(
+                int(extra_config["port"])
+            )
+        return ResolvedExchangeCredentials(
+            provider=provider_name,
+            extra_config=extra_config,
+            source="env" if extra_config else "none",
+        )
+
     @staticmethod
     def _resolve_crypto_dot_com_from_env(
             env_cfg: Optional[EnvironmentConfig],
@@ -423,7 +475,16 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
     def _build_status_dict(
             self, spec: ProviderSpec, resolved: ResolvedExchangeCredentials
     ) -> dict[str, Any]:
-        has_credentials = bool(resolved.api_key and resolved.secret_key)
+        if spec.auth_type == "gateway":
+            has_credentials = bool(
+                resolved.source != "none"
+                and resolved.extra_config.get("host")
+                and resolved.extra_config.get("port")
+            )
+            gateway_status = IBKRSessionRegistry.get_status_snapshot(spec.provider)
+        else:
+            has_credentials = bool(resolved.api_key and resolved.secret_key)
+            gateway_status = None
 
         return {
             "provider": spec.provider,
@@ -441,6 +502,7 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
             "masked_api_key": self._mask_api_key(resolved.api_key),
             "has_secret_key": bool(resolved.secret_key),
             "extra_config": dict(resolved.extra_config or {}),
+            "gateway_status": gateway_status,
         }
 
     def list_providers_status(self) -> list[dict[str, Any]]:
@@ -562,6 +624,11 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                     )
                 sanitized["data_feed"] = feed
 
+        if spec.auth_type == "gateway":
+            ExchangeCredentialManager._sanitize_gateway_extra_config(
+                extra_config, sanitized
+            )
+
         if spec.supports_fee_overrides:
             for field_name in ("maker_fee_pct", "taker_fee_pct"):
                 if field_name not in extra_config:
@@ -589,6 +656,81 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                     raise ValueError(f"'{field_name}' cannot be negative.")
                 sanitized[field_name] = cleaned_fee
         return sanitized
+
+    @staticmethod
+    def _sanitize_gateway_extra_config(
+            extra_config: dict[str, Any],
+            sanitized: dict[str, Any],
+    ) -> None:
+        if "host" in extra_config:
+            raw_host = str(extra_config["host"] or "").strip()
+            if not raw_host or any(ch.isspace() for ch in raw_host):
+                raise ValueError("Gateway host must be a non-empty hostname or IP.")
+            sanitized["host"] = raw_host
+
+        if "port" in extra_config and extra_config["port"] is not None:
+            if isinstance(extra_config["port"], bool):
+                raise ValueError("Gateway port must be an integer between 1 and 65535.")
+            try:
+                port = int(str(extra_config["port"]).strip())
+            except ValueError as exc:
+                raise ValueError(
+                    "Gateway port must be an integer between 1 and 65535."
+                ) from exc
+            if port < 1 or port > 65535:
+                raise ValueError("Gateway port must be between 1 and 65535.")
+            sanitized["port"] = port
+
+        if "client_id" in extra_config and extra_config["client_id"] is not None:
+            if isinstance(extra_config["client_id"], bool):
+                raise ValueError("Gateway client_id must be a non-negative integer.")
+            try:
+                client_id = int(str(extra_config["client_id"]).strip())
+            except ValueError as exc:
+                raise ValueError(
+                    "Gateway client_id must be a non-negative integer."
+                ) from exc
+            if client_id < 0 or client_id > 999999:
+                raise ValueError("Gateway client_id must be between 0 and 999999.")
+            sanitized["client_id"] = client_id
+
+        if "account_id" in extra_config:
+            raw_account = extra_config["account_id"]
+            if raw_account is None or str(raw_account).strip() == "":
+                sanitized["account_id"] = None
+            else:
+                sanitized["account_id"] = str(raw_account).strip()
+
+        if "trading_mode" in extra_config and extra_config["trading_mode"] is not None:
+            mode = str(extra_config["trading_mode"]).strip().lower()
+            if mode not in ("paper", "live"):
+                raise ValueError("trading_mode must be 'paper' or 'live'.")
+            sanitized["trading_mode"] = mode
+        elif "port" in sanitized:
+            sanitized["trading_mode"] = IBKRConnectionSettings.infer_trading_mode(
+                int(sanitized["port"])
+            )
+
+        if (
+            "market_data_type" in extra_config
+            and extra_config["market_data_type"] is not None
+        ):
+            if isinstance(extra_config["market_data_type"], bool):
+                raise ValueError("market_data_type must be 1, 2, 3, or 4.")
+            try:
+                md_type = int(str(extra_config["market_data_type"]).strip())
+            except ValueError as exc:
+                raise ValueError("market_data_type must be 1, 2, 3, or 4.") from exc
+            if md_type not in (1, 2, 3, 4):
+                raise ValueError("market_data_type must be 1, 2, 3, or 4.")
+            sanitized["market_data_type"] = md_type
+
+        for bool_field in ("use_settled_cash", "readonly", "managed_sidecar"):
+            if bool_field in extra_config and extra_config[bool_field] is not None:
+                val = extra_config[bool_field]
+                if not isinstance(val, bool):
+                    raise ValueError(f"'{bool_field}' must be a boolean.")
+                sanitized[bool_field] = val
 
     def delete_credential(self, provider: str) -> bool:
         """Remove database-stored credentials and hot-reload fallback credentials."""
@@ -648,16 +790,21 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
         try:
             if spec.provider == ExchangeProvidersEnum.CRYPTO_DOT_COM.value:
                 self._test_crypto_dot_com_connection(resolved)
+                message = f"Successfully authenticated with {spec.display_name}."
             elif spec.provider == ExchangeProvidersEnum.REVOLUT_X.value:
                 self._test_revolut_x_connection(resolved)
+                message = f"Successfully authenticated with {spec.display_name}."
             elif spec.provider == ExchangeProvidersEnum.ALPACA.value:
                 mode_label = self._test_alpaca_connection(resolved)
                 message = (
                     f"Successfully authenticated with {spec.display_name} "
                     f"({mode_label} mode)."
                 )
+            elif spec.provider == ExchangeProvidersEnum.INTERACTIVE_BROKERS.value:
+                message = self._test_interactive_brokers_connection(resolved)
             else:
                 self._test_ccxt_connection(spec.provider, resolved)
+                message = f"Successfully authenticated with {spec.display_name}."
             latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
             return {
                 "provider": spec.provider,
@@ -792,6 +939,46 @@ class ExchangeCredentialManager(ExchangeCredentialProvider, ApplicationLoggingMi
                     f"Alpaca account status is '{account_status}' (expected ACTIVE)."
                 )
         return mode.capitalize()
+
+    @staticmethod
+    def _test_interactive_brokers_connection(
+            resolved: ResolvedExchangeCredentials,
+    ) -> str:
+        from ib_async import IB  # pylint: disable=import-outside-toplevel
+
+        settings = IBKRConnectionSettings.from_extra_config(
+            resolved.extra_config or {}
+        )
+        test_client_id = (settings.client_id + 100) % 900000 + 1
+        ib = IB()
+        try:
+            ib.connect(
+                host=settings.host,
+                port=settings.port,
+                clientId=test_client_id,
+                readonly=True,
+                timeout=5.0,
+            )
+            server_version = ib.client.serverVersion()
+            accounts = ib.managedAccounts()
+            account_label = ", ".join(accounts) if accounts else "none reported"
+            message = (
+                f"Connected to Interactive Brokers ({settings.trading_mode}) "
+                f"at {settings.host}:{settings.port} "
+                f"(server v{server_version}, accounts: {account_label})."
+            )
+            if (
+                isinstance(server_version, int)
+                and 0 < server_version < IBKRSessionManager.MIN_RECOMMENDED_SERVER_VERSION
+            ):
+                message += (
+                    f" Warning: server version is below recommended "
+                    f"{IBKRSessionManager.MIN_RECOMMENDED_SERVER_VERSION}."
+                )
+            return message
+        finally:
+            if ib.isConnected():
+                ib.disconnect()
 
     @classmethod
     def _test_ccxt_connection(
