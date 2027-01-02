@@ -9,6 +9,7 @@ from api.interfaces.account_balance import AccountBalance
 from api.interfaces.asset import Asset
 from api.interfaces.candle import Candle
 from api.interfaces.fees import Fees
+from api.interfaces.instrument_metadata import InstrumentMetadata
 from api.interfaces.market_data import MarketData
 from api.interfaces.trade_action import TradeAction
 from api.interfaces.trading_session import TradingSession
@@ -19,6 +20,7 @@ from src.configuration.portfolio_config import PortfolioConfig
 from src.configuration.trading_config import TradingConfig
 from src.core.expressions.expression_parser import ExpressionParser
 from src.core.interfaces.trading_strategy import TradingStrategy
+from src.exchange.interfaces.exchange_rest_manager import ExchangeProvidersEnum
 
 from src.trading.consensus.consensus_decision import ConsensusDecision
 from src.trading.decision.trading_decision import (
@@ -84,6 +86,7 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
         self.protection_manager = manager_container.protection_manager
         self.portfolio_risk_manager = manager_container.portfolio_risk_manager
         self.websocket_manager = manager_container.websocket_manager
+        self.rest_manager = manager_container.rest_manager
         self.health_monitor = manager_container.health_monitor
         self.decision_manager = manager_container.decision_manager
         self._regime_detector = MarketRegimeDetector()
@@ -448,21 +451,27 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
             self._record_decision(trading_decision)
             return
 
-        quantity_val = self._calculate_quantity(
+        calculated_qty = self._calculate_quantity(
             asset, TradeAction.BUY, market_data, decision,
             candles=candles, regime=regime_metrics.regime
         )
-        if quantity_val is None:
+        if calculated_qty is None:
             return
 
+        quantity_val, min_notional = self._apply_min_notional(
+            asset, TradeAction.BUY, calculated_qty, price
+        )
         order_cost = price * quantity_val
         parser = self._get_dynamic_quantity_parser(asset)
+        sizing_vars: dict[str, str] = {"order_cost": str(order_cost), "price": str(price)}
+        if min_notional is not None:
+            sizing_vars["min_notional"] = str(min_notional)
         sizing_snapshot = SizingSnapshot(
             formula=parser.expression if parser else None,
-            calculated_quantity=quantity_val,
+            calculated_quantity=calculated_qty,
             min_quantity=Decimal(str(asset.min_quantity)),
             final_quantity=quantity_val,
-            variables={"order_cost": str(order_cost), "price": str(price)},
+            variables=sizing_vars,
         )
 
         if order_cost > account_balance.available_balance:
@@ -614,6 +623,11 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
         decision_id = trading_decision.decision_id if trading_decision else None
         snap = trading_decision.regime_snapshot if trading_decision else None
         regime = snap.regime if snap else None
+        order_uuid = str(uuid.uuid4())
+        if trading_decision:
+            trading_decision.resulting_order_id = order_uuid
+            self._record_decision(trading_decision)
+
         buy_order = self.order_manager.open_order(
             ticker_symbol=asset.ticker_symbol,
             quantity=quantity,
@@ -622,13 +636,14 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
             trade_action=TradeAction.BUY,
             timestamp=market_data.timestamp,
             commit_hash=commit_hash,
+            uuid=order_uuid,
             winning_strategy=winning_strategy,
             strategy_votes=strategy_votes,
             strategy_attributions=strategy_attributions,
             decision_id=decision_id,
             regime=regime,
         )
-        if trading_decision:
+        if trading_decision and buy_order.uuid != trading_decision.resulting_order_id:
             trading_decision.resulting_order_id = buy_order.uuid
             self._record_decision(trading_decision)
 
@@ -741,18 +756,24 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
             self._record_decision(trading_decision)
             return
 
-        quantity_val = self._calculate_quantity(
+        calculated_qty = self._calculate_quantity(
             asset, TradeAction.SELL, market_data, decision,
             candles=candles, regime=regime_metrics.regime
         )
-        if quantity_val is None:
+        if calculated_qty is None:
             return
+        quantity_val, min_notional = self._apply_min_notional(
+            asset, TradeAction.SELL, calculated_qty, price
+        )
         quantity = format(quantity_val, "f")
+        sizing_vars: dict[str, str] = {"price": str(price)}
+        if min_notional is not None:
+            sizing_vars["min_notional"] = str(min_notional)
         sizing_snapshot = SizingSnapshot(
-            calculated_quantity=quantity_val,
+            calculated_quantity=calculated_qty,
             min_quantity=Decimal(str(asset.min_quantity)),
             final_quantity=quantity_val,
-            variables={"price": str(price)},
+            variables=sizing_vars,
         )
 
         health_eval = None
@@ -837,6 +858,17 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
                 health_evaluation=health_eval,
             )
             self._submit_sell_order(asset, price, quantity, market_data, decision, trading_decision)
+        elif (
+            min_notional is not None
+            and base_balance.available_balance * price < min_notional
+        ):
+            self.app_logger.info(
+                "Skipping SELL for %s: available balance %s (notional %s) is below exchange min_notional=%s",
+                asset.ticker_symbol,
+                base_balance.available_balance,
+                base_balance.available_balance * price,
+                min_notional,
+            )
 
     def _submit_sell_order(
             self,
@@ -854,18 +886,24 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
         decision_id = trading_decision.decision_id if trading_decision else None
         snap = trading_decision.regime_snapshot if trading_decision else None
         regime = snap.regime if snap else None
+        order_uuid = str(uuid.uuid4())
+        if trading_decision:
+            trading_decision.resulting_order_id = order_uuid
+            self._record_decision(trading_decision)
+
         sell_order = self.order_manager.open_order(
             price=price, trade_action=TradeAction.SELL,
             quantity=quantity, provider_name=asset.exchange.value,
             ticker_symbol=asset.ticker_symbol, timestamp=market_data.timestamp,
             commit_hash=commit_hash,
+            uuid=order_uuid,
             winning_strategy=winning_strategy,
             strategy_votes=strategy_votes,
             strategy_attributions=strategy_attributions,
             decision_id=decision_id,
             regime=regime,
         )
-        if trading_decision:
+        if trading_decision and sell_order.uuid != trading_decision.resulting_order_id:
             trading_decision.resulting_order_id = sell_order.uuid
             self._record_decision(trading_decision)
 
@@ -1034,3 +1072,50 @@ class TradingExecutor(ApplicationLoggingMixin, TradingLoggingMixin, AuditLogging
             risk_metrics=risk_metrics,
             effective_config=effective_config,
         )
+
+    def _resolve_instrument_metadata(self, asset: Asset) -> Optional[InstrumentMetadata]:
+        if self.rest_manager is None or asset.exchange == ExchangeProvidersEnum.BACKTEST:
+            return None
+        try:
+            metadata = self.rest_manager.get_instrument_metadata(
+                asset.exchange.value, asset.ticker_symbol
+            )
+            return metadata if isinstance(metadata, InstrumentMetadata) else None
+        except (RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
+            self.app_logger.debug(
+                "Unable to fetch instrument metadata for %s on %s: %s",
+                asset.ticker_symbol,
+                asset.exchange.value,
+                exc,
+            )
+            return None
+
+    def _apply_min_notional(
+            self,
+            asset: Asset,
+            action: TradeAction,
+            quantity: Decimal,
+            price: Decimal,
+    ) -> tuple[Decimal, Optional[Decimal]]:
+        metadata = self._resolve_instrument_metadata(asset)
+        if metadata is None or metadata.min_notional is None:
+            return quantity, None
+        adjusted = PositionSizer.enforce_min_notional(
+            asset=asset,
+            quantity=quantity,
+            price=price,
+            min_notional=metadata.min_notional,
+            quantity_step=metadata.quantity_step,
+        )
+        if adjusted > quantity:
+            self.app_logger.info(
+                "Adjusted %s quantity for %s from %s to %s to satisfy exchange "
+                "min_notional=%s at price=%s",
+                action.value,
+                asset.ticker_symbol,
+                quantity,
+                adjusted,
+                metadata.min_notional,
+                price,
+            )
+        return adjusted, metadata.min_notional

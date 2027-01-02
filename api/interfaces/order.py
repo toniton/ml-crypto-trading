@@ -29,6 +29,7 @@ class Order:
     slippage: Optional[Decimal] = None
     decision_id: Optional[str] = None
     regime: Optional[str] = None
+    rejection_reason: Optional[str] = None
 
     def model_dump_json(self) -> str:
         return RootModel[Order](self).model_dump_json()

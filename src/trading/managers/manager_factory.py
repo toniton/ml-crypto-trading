@@ -78,7 +78,7 @@ class ManagerFactory:
             assets, rest_manager, websocket_manager, session_manager, event_bus=event_bus
         )
         fees_manager = FeesManager(assets, rest_manager)
-        decision_manager = DecisionManager(database_manager=database_manager)
+        decision_manager = DecisionManager(database_manager=database_manager, event_bus=event_bus)
         reconciliation_engine = ExchangeReconciliationEngine.create(
             account_manager=account_manager,
             order_manager=order_manager,

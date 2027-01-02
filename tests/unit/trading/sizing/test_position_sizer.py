@@ -98,3 +98,64 @@ def test_position_sizer_updates_from_config():
     })
     sizer.update_config(config)
     assert sizer.global_formula == "volume / 10"
+
+
+def test_enforce_min_notional_rounds_up_cro_usd_to_clear_one_dollar():
+    asset = _asset(min_qty=32, decimals=0)
+    adjusted = PositionSizer.enforce_min_notional(
+        asset=asset,
+        quantity=Decimal("32"),
+        price=Decimal("0.031050"),
+        min_notional=Decimal("1.00"),
+        quantity_step=Decimal("1"),
+    )
+    assert adjusted == Decimal("33")
+    assert adjusted * Decimal("0.031050") >= Decimal("1.00")
+
+
+def test_enforce_min_notional_leaves_valid_quantity_unchanged():
+    asset = _asset(min_qty=32, decimals=0)
+    adjusted = PositionSizer.enforce_min_notional(
+        asset=asset,
+        quantity=Decimal("32"),
+        price=Decimal("0.031250"),
+        min_notional=Decimal("1.00"),
+        quantity_step=Decimal("1"),
+    )
+    assert adjusted == Decimal("32")
+
+
+def test_enforce_min_notional_handles_fractional_and_custom_step():
+    fractional = _asset(min_qty=0.0001, decimals=4)
+    assert PositionSizer.enforce_min_notional(
+        asset=fractional,
+        quantity=Decimal("0.0001"),
+        price=Decimal("60000"),
+        min_notional=Decimal("10.00"),
+        quantity_step=Decimal("0.0001"),
+    ) == Decimal("0.0002")
+
+    stepped = _asset(min_qty=5, decimals=0)
+    assert PositionSizer.enforce_min_notional(
+        asset=stepped,
+        quantity=Decimal("5"),
+        price=Decimal("0.10"),
+        min_notional=Decimal("1.20"),
+        quantity_step=Decimal("5"),
+    ) == Decimal("15")
+
+
+def test_enforce_min_notional_noop_when_absent_or_non_positive():
+    asset = _asset(min_qty=32, decimals=0)
+    assert PositionSizer.enforce_min_notional(
+        asset=asset,
+        quantity=Decimal("32"),
+        price=Decimal("0.031050"),
+        min_notional=None,
+    ) == Decimal("32")
+    assert PositionSizer.enforce_min_notional(
+        asset=asset,
+        quantity=Decimal("32"),
+        price=Decimal("0.031050"),
+        min_notional=Decimal("0"),
+    ) == Decimal("32")

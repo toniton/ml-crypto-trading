@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 from api.interfaces.account_balance import AccountBalance
 from api.interfaces.asset import Asset
 from api.interfaces.fees import Fees
+from api.interfaces.instrument_metadata import InstrumentMetadata
 from api.interfaces.market_data import MarketData
 from api.interfaces.order import Order
 from api.interfaces.trade_action import OrderStatus, TradeAction
@@ -522,3 +523,185 @@ def test_trading_executor_populates_strategy_rejections_on_no_quorum():
         "Oversold Recovery Buy": "Condition failed: rsi < 30",
     }
 
+
+def _create_cro_asset() -> Asset:
+    return Asset(
+        base_ticker_symbol="CRO",
+        quote_ticker_symbol="USD",
+        quote_decimals=6,
+        name="Cronos",
+        exchange=ExchangeProvidersEnum.CRYPTO_DOT_COM,
+        min_quantity=32,
+        quantity_decimals=0,
+        schedule=1,
+        candles_timeframe="MIN1",
+        enabled=True,
+        strategies=[
+            StrategyConfig(
+                name="BreakoutBuy",
+                type=StrategyType.STATIC,
+                action=TradeAction.BUY,
+                class_name="BuyLowerThanLowestBuyStrategy",
+                enabled=True,
+            )
+        ],
+    )
+
+
+def _cro_metadata() -> InstrumentMetadata:
+    return InstrumentMetadata(
+        exchange="CRYPTO_DOT_COM",
+        symbol="CRO_USD",
+        quantity_precision=0,
+        price_precision=6,
+        min_quantity=Decimal("1"),
+        quantity_step=Decimal("1"),
+        min_price=Decimal("0.00001"),
+        min_notional=Decimal("1.00"),
+    )
+
+
+def _build_cro_executor(available_quote: Decimal, available_base: Decimal, call_log: Optional[list[str]] = None):
+    asset = _create_cro_asset()
+    decision_repo = MagicMock()
+    if call_log is not None:
+        decision_repo.save.side_effect = lambda _d: call_log.append("decision_saved")
+
+    account_mgr = MagicMock()
+    account_mgr.get_quote_balance.return_value = AccountBalance(
+        currency="USD", available_balance=available_quote
+    )
+    account_mgr.get_base_balance.return_value = AccountBalance(
+        currency="CRO", available_balance=available_base
+    )
+    market_mgr = MagicMock()
+    market_mgr.get_market_data.return_value = MarketData(
+        close_price=Decimal("0.031050"),
+        high_price=Decimal("0.031100"),
+        low_price=Decimal("0.031000"),
+        volume=Decimal("1000"),
+        timestamp=1798777879.658,
+        bid_price=Decimal("0.031050"),
+        ask_price=Decimal("0.031060"),
+    )
+    market_mgr.get_candles.return_value = []
+    fees_mgr = MagicMock()
+    fees_mgr.get_instrument_fees.return_value = Fees(
+        maker_fee_pct=Decimal("0.0"), taker_fee_pct=Decimal("0.0")
+    )
+    consensus_mgr = MagicMock()
+    consensus_mgr.evaluate.return_value = ConsensusDecision(
+        trade_action=TradeAction.BUY,
+        ticker_symbol="CRO_USD",
+        votes={"BreakoutBuy": True},
+        weights={"BreakoutBuy": 1.0},
+        factor=1.0,
+    )
+    order_mgr = MagicMock()
+    order_mgr.has_outstanding_intent.return_value = False
+
+    def _open_order(**kwargs):
+        if call_log is not None:
+            call_log.append("open_order")
+        return Order(
+            uuid=kwargs.get("uuid") or "order-cro-1",
+            provider_name="CRYPTO_DOT_COM",
+            ticker_symbol="CRO_USD",
+            price=kwargs["price"],
+            quantity=kwargs["quantity"],
+            trade_action=kwargs["trade_action"],
+            created_time=kwargs["timestamp"],
+            status=OrderStatus.PENDING,
+            decision_id=kwargs.get("decision_id"),
+        )
+
+    order_mgr.open_order.side_effect = _open_order
+    rest_mgr = MagicMock()
+    rest_mgr.get_instrument_metadata.return_value = _cro_metadata()
+    portfolio_risk_mgr = MagicMock()
+    portfolio_risk_mgr.can_trade.return_value = (True, None)
+    session_mgr = MagicMock()
+    session_mgr.get_current_commit_hash.return_value = "e2e628b3"
+    session_mgr.get_trading_context.return_value = TradingContext(
+        "CRO_USD",
+        "CRYPTO_DOT_COM",
+        available_quote,
+        open_positions=[
+            PositionEntry(
+                price=Decimal("0.031"),
+                quantity=available_base,
+                timestamp=1798777800.0,
+            )
+        ],
+    )
+
+    container = ManagerContainer(
+        account_manager=account_mgr,
+        fees_manager=fees_mgr,
+        order_manager=order_mgr,
+        market_data_manager=market_mgr,
+        consensus_manager=consensus_mgr,
+        protection_manager=MagicMock(),
+        session_manager=session_mgr,
+        websocket_manager=MagicMock(),
+        rest_manager=rest_mgr,
+        portfolio_risk_manager=portfolio_risk_mgr,
+        reconciliation_engine=MagicMock(),
+        health_monitor=None,
+        decision_manager=DecisionManager(repository=decision_repo),
+    )
+    executor = TradingExecutor(
+        assets=[asset],
+        manager_container=container,
+        activity_queue=Queue(),
+        position_sizer=PositionSizer(),
+        strategies_registry=StrategyRegistry(),
+        event_bus=MagicMock(spec=EventBus),
+    )
+    return executor, asset, order_mgr, decision_repo
+
+
+def test_trading_executor_bumps_buy_quantity_to_satisfy_min_notional_and_persists_before_open_order():
+    call_log: list[str] = []
+    executor, asset, order_mgr, decision_repo = _build_cro_executor(
+        available_quote=Decimal("86.54"),
+        available_base=Decimal("0"),
+        call_log=call_log,
+    )
+
+    executor._process_buy_asset(asset)
+
+    assert call_log == ["decision_saved", "open_order"]
+    order_kwargs = order_mgr.open_order.call_args.kwargs
+    assert order_kwargs["quantity"] == "33"
+    saved_decision: TradingDecision = decision_repo.save.call_args.args[0]
+    assert saved_decision.sizing_snapshot.calculated_quantity == Decimal("32")
+    assert saved_decision.sizing_snapshot.final_quantity == Decimal("33")
+    assert saved_decision.sizing_snapshot.variables["min_notional"] == "1.00"
+    assert saved_decision.resulting_order_id == order_kwargs["uuid"]
+
+
+def test_trading_executor_rejects_buy_when_min_notional_bump_exceeds_available_balance():
+    executor, asset, order_mgr, decision_repo = _build_cro_executor(
+        available_quote=Decimal("1.00"),
+        available_base=Decimal("0"),
+    )
+
+    executor._process_buy_asset(asset)
+
+    order_mgr.open_order.assert_not_called()
+    saved_decision: TradingDecision = decision_repo.save.call_args.args[0]
+    assert saved_decision.status == DecisionStatus.REJECTED
+    assert saved_decision.rejection_reason == "INSUFFICIENT_BALANCE"
+    assert saved_decision.sizing_snapshot.final_quantity == Decimal("33")
+
+
+def test_trading_executor_skips_dust_sell_below_min_notional():
+    executor, asset, order_mgr, _ = _build_cro_executor(
+        available_quote=Decimal("86.54"),
+        available_base=Decimal("30"),
+    )
+
+    executor._process_sell_asset(asset)
+
+    order_mgr.open_order.assert_not_called()

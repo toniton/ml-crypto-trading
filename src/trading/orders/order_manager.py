@@ -26,6 +26,7 @@ from src.trading.events import (
     PositionChangedEvent,
     TradeClosedEvent,
 )
+from src.trading.helpers.request_helper import ExchangeRequestError
 from src.trading.session.session_manager import SessionManager
 
 
@@ -105,7 +106,7 @@ class OrderManager(ApplicationLoggingMixin):
                         self._event_bus.publish(OrderRejectedEvent(
                             symbol=order.ticker_symbol,
                             order=order,
-                            reason=str(exc),
+                            reason=order.rejection_reason or str(exc),
                         ))
                         from src.agent.runtime_debug.error_extractor import ErrorExtractor  # pylint: disable=import-outside-toplevel
                         runtime_err = ErrorExtractor.extract_runtime_error_from_order_exception(exc, order=order)
@@ -330,6 +331,7 @@ class OrderManager(ApplicationLoggingMixin):
                 order_repository.upsert(order)
         except Exception as exc:
             order.status = OrderStatus.REJECTED
+            order.rejection_reason = self._extract_rejection_reason(exc)
             try:
                 with self._database_manager.get_unit_of_work() as uow:
                     order_repository = uow.get_repository(PostgresOrderRepository)
@@ -339,6 +341,22 @@ class OrderManager(ApplicationLoggingMixin):
                     f"Unable to persist rejected order {order.uuid}: {save_exc}"
                 )
             raise RuntimeError("Error executing and/or saving order:", order) from exc
+
+    @staticmethod
+    def _extract_rejection_reason(exc: Exception) -> str:
+        current: Optional[BaseException] = exc
+        while current is not None:
+            if isinstance(current, ExchangeRequestError):
+                if isinstance(current.response_body, dict):
+                    message = current.response_body.get("message")
+                    code = current.response_body.get("code")
+                    if message and code is not None:
+                        return f"{message} (code {code})"
+                    if message:
+                        return str(message)
+                return str(current)[:500]
+            current = current.__cause__ or current.__context__
+        return str(exc)[:500]
 
     def _cancel_order(self, open_order: Order) -> None:
         try:
